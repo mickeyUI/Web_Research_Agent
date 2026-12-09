@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import threading
 import time
 from urllib.parse import urljoin, urlsplit
 
@@ -11,8 +12,10 @@ from groq import APIConnectionError, BadRequestError, RateLimitError
 from playwright.sync_api import sync_playwright
 
 from commonapp_fallback import run_commonapp_fallback
+from db import complete_job, fail_job, update_job_progress, update_job_status
 from helper_functions import (
     HUB_MISSIONS,
+    ResearchSession,
     ask_llm_for_relevant_controls,
     call_user,
     clean_text,
@@ -114,21 +117,28 @@ button_registry = {}  # btn_id -> {"label": str, "index": int}  populated by sca
 # =====================================================================
 
 
+# Limit concurrent Chromium browser instances so parallel requests don't exhaust memory.
+BROWSER_SEMAPHORE = threading.Semaphore(2)
+
+
 # =======================================================================
 client = groq_manager.get_client()
 
 
-def prune_older_get_links(messages: list) -> list:
+# Prunes older get_links tool outputs from conversation history using the active session's metadata.
+def prune_older_get_links(messages: list, session=None) -> list:
     """
     Scans conversation history and keeps only the MOST RECENT get_links tool result in full.
     Replaces older get_links tool outputs with a short placeholder so the context window
     and daily token usage do not snowball across cycles.
     """
+    active_tool_names = session.tool_names if session is not None else tool_names
+    active_link_info = session.link_list_info if session is not None else link_list_info
     get_links_indices = []
     for idx, msg in enumerate(messages):
         if isinstance(msg, dict) and msg.get("role") == "tool":
             call_id = msg.get("tool_call_id", "")
-            fn_name = tool_names.get(call_id, "")
+            fn_name = active_tool_names.get(call_id, "")
             content = str(msg.get("content", ""))
             if fn_name == "get_links" or content.startswith("[get_links]"):
                 get_links_indices.append(idx)
@@ -137,7 +147,7 @@ def prune_older_get_links(messages: list) -> list:
         for idx in get_links_indices[:-1]:
             msg = messages[idx]
             call_id = msg.get("tool_call_id", "")
-            info = link_list_info.get(call_id, {})
+            info = active_link_info.get(call_id, {})
             path = info.get("path", "previous page")
             count = info.get("count", "multiple")
             stub = f"(Older link list from {path}: {count} links omitted to conserve tokens.)"
@@ -181,29 +191,33 @@ def _to_gemini_tools(openai_tools: list) -> list:
 
 
 # --------------------------------------------------------- clickButton ----
-def clickButton(btn_id: int):
+# Clicks an interactive tab/accordion button by its btn_id within the active session.
+def clickButton(btn_id: int, session=None):
     """Click a tab/accordion button by its btn_id (from scanAndExtract's button list)."""
-    global button_registry
-    if btn_id not in button_registry:
+    active_registry = session.button_registry if session is not None else button_registry
+    active_page = session.page if session is not None else globals().get("page")
+    if btn_id not in active_registry:
         return f"error: btn_id {btn_id} not found. Call scanAndExtract first to get the button list."
-    entry = button_registry[btn_id]
+    entry = active_registry[btn_id]
     label = entry.get("label", f"button {btn_id}")
     try:
-        btn = page.locator(f"[data-btn-id='{btn_id}']").first
+        btn = active_page.locator(f"[data-btn-id='{btn_id}']").first
         if btn.count() == 0 or not btn.is_visible():
             return f"error: button '{label}' is no longer visible on the page."
         btn.scroll_into_view_if_needed()
         btn.click()
-        page.wait_for_timeout(700)  # let JS update the DOM
+        active_page.wait_for_timeout(700)  # let JS update the DOM
         print(f"  clicked button [{btn_id}]: '{label}'")
         return f"Clicked '{label}'. Call scanAndExtract again to read the revealed content."
     except Exception as e:
         return f"error clicking button '{label}': {e}"
 
 
+# Dispatches a tool call by name and passes the request-scoped ResearchSession to session-aware tools.
 def runFunction(
     function_name,
     arguments,
+    session=None,
 ):
     functions = {
         "get_links": get_links,
@@ -217,15 +231,21 @@ def runFunction(
     try:
         function = functions[function_name]
         args = arguments if isinstance(arguments, dict) else {}
-        current_page = globals().get("page")
+        current_page = session.page if session is not None else globals().get("page")
         if function_name == "save_note":
-            return save_note(page=current_page, **args)
+            return save_note(page=current_page, session=session, **args)
+        elif function_name == "save_results":
+            return save_results(session=session)
         elif function_name == "openPage":
             link_id = args.get("link_id")
             url = args.get("url")
-            return openPage(link_id=link_id, url=url, page=current_page)
+            return openPage(link_id=link_id, url=url, page=current_page, session=session)
         elif function_name == "clickButton":
-            return clickButton(btn_id=args["btn_id"])
+            return clickButton(btn_id=args["btn_id"], session=session)
+        elif function_name == "get_links":
+            return get_links(session=session)
+        elif function_name == "scanAndExtract":
+            return scanAndExtract(session=session)
         elif args:
             return function(**args)
         else:
@@ -235,8 +255,11 @@ def runFunction(
         return f"error executing {function_name}: {e}"
 
 
-def register(url):
+# Registers a URL in the active session's link registry and returns its integer ID.
+def register(url, session=None):
     """Return the id for a URL, creating one if it's new."""
+    if session is not None:
+        return session.register_url(url)
     if url not in url_to_id:
         new_id = len(url_to_id) + 1  # ids count up: 1, 2, 3... with no gaps
         url_to_id[url] = new_id
@@ -352,19 +375,25 @@ def score_candidate_link(
 
 
 # --------------------------------------------------------- get_links ----
-def get_links():
-    global current_hub, visited_links
+# Collects, filters, and scores visible links on the current page for the active session.
+def get_links(session=None):
+    active_page = session.page if session is not None else globals().get("page")
+    active_hub = session.current_hub if session is not None else globals().get("current_hub")
+    active_visited = session.visited_links if session is not None else visited_links
+    active_tm = session.target_manager if session is not None else target_manager
+    active_base_domain = session.base_domain if session is not None else None
+
     # Links only. Buttons are dropped: they have no URL, so openPage couldn't open them.
-    els = page.locator("a[href]:not(svg a)")
-    here = clean_url(page.url)  # current page, to skip links that point to itself
+    els = active_page.locator("a[href]:not(svg a)")
+    here = clean_url(active_page.url)  # current page, to skip links that point to itself
     seen = set()  # URLs already accepted (duplicate check)
     candidates = []
     dropped = []  # (reason, label, url): only used for the debug printout
     total = els.count()
 
     active_hub_id = (
-        current_hub.get("hub_id", "admissions_hub")
-        if isinstance(current_hub, dict)
+        active_hub.get("hub_id", "admissions_hub")
+        if isinstance(active_hub, dict)
         else "admissions_hub"
     )
 
@@ -377,16 +406,16 @@ def get_links():
         # links as possible BEFORE the slow lookups (label, region, context).
         href = el.get_attribute("href")
         target = clean_url(
-            urljoin(page.url, href or "")
+            urljoin(active_page.url, href or "")
         )  # resolve "/apply" into a full URL
 
         # Capture direct Common App links discovered on the university site
         if "commonapp.org" in target.lower():
-            for t in target_manager:
+            for t in active_tm:
                 if t["target"] == "application_url" and t["status"] != "found":
-                    save_note("application_url", target, page)
+                    save_note("application_url", target, active_page, session=session)
                     break
-        reason = is_junk("", target)  # URL-only checks (label not read yet)
+        reason = is_junk("", target, base_domain=active_base_domain)  # URL-only checks (label not read yet)
         if not reason and target == here:
             reason = "same page"
         if not reason and target in seen:
@@ -401,7 +430,7 @@ def get_links():
         )
         if not label or len(label) > 100:
             continue
-        reason = is_junk(label, target)  # second pass, now with the label
+        reason = is_junk(label, target, base_domain=active_base_domain)  # second pass, now with the label
         if reason:
             dropped.append((reason, label, target))
             continue
@@ -425,11 +454,11 @@ def get_links():
                 ctx = " ".join(parent.inner_text().replace(label, "").split())[:CTX_MAX]
 
         score = score_candidate_link(
-            label, target, region, active_hub_id, visited_links
+            label, target, region, active_hub_id, active_visited
         )
         candidates.append(
             {
-                "id": register(target),
+                "id": register(target, session=session),
                 "label": label[:LABEL_MAX],
                 "path": short_path(target),
                 "region": region,
@@ -477,8 +506,10 @@ def get_links():
 
 
 # ==========================================================================================
-def get_expandable_controls():
-    if not page:
+# Collects expandable UI controls (accordions, tabs, details) on the given Playwright page.
+def get_expandable_controls(active_page=None):
+    target_page = active_page if active_page is not None else globals().get("page")
+    if not target_page:
         raise ValueError("No active Playwright page provided.")
 
     selector = """
@@ -493,7 +524,7 @@ def get_expandable_controls():
         summary
     """
 
-    return page.locator(selector).evaluate_all("""
+    return target_page.locator(selector).evaluate_all("""
 
     elements => {
         const headingSelector = "h1,h2,h3,h4,h5,h6";
@@ -744,11 +775,12 @@ def expand_selected_controls(page, selected_ids):
 
 
 # ---------------------------------------- discovery orchestrator ----
-def reveal_relevant_hidden_content(page, max_rounds=2):
+# Discovers and expands relevant collapsed controls on the given Playwright page.
+def reveal_relevant_hidden_content(active_page, max_rounds=2):
     visited_signatures = set()
 
     for r in range(1, max_rounds + 1):
-        controls = get_expandable_controls()
+        controls = get_expandable_controls(active_page)
         if not controls:
             break
 
@@ -775,16 +807,24 @@ def reveal_relevant_hidden_content(page, max_rounds=2):
                 )
                 visited_signatures.add(sig)
 
-        clicked = expand_selected_controls(page, selected_ids)
+        clicked = expand_selected_controls(active_page, selected_ids)
         if clicked == 0:
             break
 
-        page.wait_for_timeout(400)
+        active_page.wait_for_timeout(400)
 
 
 # ==========================================================================================
-def openPage(link_id=None, url=None, page=None):
-    current_page = page if page is not None else globals().get("page")
+# Navigates the active session's browser page to a registered link_id or direct URL.
+def openPage(link_id=None, url=None, page=None, session=None):
+    current_page = (
+        page
+        if page is not None
+        else (session.page if session is not None else globals().get("page"))
+    )
+    active_registry = session.link_registry if session is not None else link_registry
+    active_visited = session.visited_links if session is not None else visited_links
+    active_start_url = session.start_url if session is not None else START_URL
 
     target_url = None
     if url:
@@ -792,14 +832,18 @@ def openPage(link_id=None, url=None, page=None):
     elif link_id is not None:
         val_str = str(link_id).strip()
         if val_str.isdigit() or (val_str.startswith("-") and val_str[1:].isdigit()):
-            target_url = link_registry.get(int(val_str))
-        elif val_str.startswith("http://") or val_str.startswith("https://") or val_str.startswith("/"):
+            target_url = active_registry.get(int(val_str))
+        elif (
+            val_str.startswith("http://")
+            or val_str.startswith("https://")
+            or val_str.startswith("/")
+        ):
             target_url = val_str
         elif "." in val_str and " " not in val_str:
             target_url = f"https://{val_str}"
         else:
             try:
-                target_url = link_registry.get(int(link_id))
+                target_url = active_registry.get(int(link_id))
             except (ValueError, TypeError):
                 target_url = None
 
@@ -807,12 +851,12 @@ def openPage(link_id=None, url=None, page=None):
         return f"error: invalid link id or URL '{link_id or url}'. Call get_links to see valid ids, or provide a full URL."
 
     if target_url.startswith("/"):
-        base = current_page.url if current_page else START_URL
-        target_url = urljoin(base or START_URL, target_url)
+        base = current_page.url if current_page else active_start_url
+        target_url = urljoin(base or active_start_url, target_url)
 
     print("went to", target_url)
     try:
-        visited_links.append(target_url)
+        active_visited.append(target_url)
         current_page.goto(target_url, timeout=60000, wait_until="domcontentloaded")
         print("[openPage] Discovering and expanding relevant hidden content...")
         try:
@@ -870,11 +914,24 @@ SCAN_JS = r"""
 
 
 # --------------------------------------------------------- scanAndExtract ----
-def scanAndExtract():
-    global current_hub
-    notes_before = len(notes)
+# Scans the active session's current page, detects interactive controls, and extracts facts via Gemini.
+def scanAndExtract(session=None):
+    active_page = session.page if session is not None else globals().get("page")
+    active_notes = session.notes if session is not None else notes
+    active_history = session.page_history if session is not None else page_history
+    active_btn_reg = (
+        session.button_registry if session is not None else button_registry
+    )
+    active_hub = (
+        session.current_hub if session is not None else globals().get("current_hub")
+    )
+    active_target = (
+        session.target_field if session is not None else globals().get("target_field")
+    )
+
+    notes_before = len(active_notes)
     try:
-        raw = page.evaluate(
+        raw = active_page.evaluate(
             SCAN_JS,
             {  # step 3: boilerplate removed in the browser
                 "always": ALWAYS_REMOVE,
@@ -887,18 +944,18 @@ def scanAndExtract():
         raw = ""
     text = clean_text(raw)  # step 4
     if not text:  # fallback if removal left nothing
-        text = clean_text(page.inner_text("body"))
-    page_history.append(
+        text = clean_text(active_page.inner_text("body"))
+    active_history.append(
         {"kept": text[:WEBPAGE_BODYTEXT_MAX], "droped": text[WEBPAGE_BODYTEXT_MAX:]}
     )
     if "CAPTCHA" in text or "verification" in text:
         time.sleep(60)
 
     # ---- Detect interactive tab / accordion buttons on this page ----
-    button_registry.clear()
+    active_btn_reg.clear()
     btn_summary = ""
     try:
-        detected = page.evaluate("""() => {
+        detected = active_page.evaluate("""() => {
             // Clear any previously assigned data-btn-id attributes
             document.querySelectorAll('[data-btn-id]').forEach(el => el.removeAttribute('data-btn-id'));
 
@@ -936,7 +993,7 @@ def scanAndExtract():
         for item in detected:
             b_id = item["btn_id"]
             label = item["label"]
-            button_registry[b_id] = {"label": label}
+            active_btn_reg[b_id] = {"label": label}
             lines.append(f"  [{b_id}] {label}")
         if lines:
             btn_summary = (
@@ -950,8 +1007,8 @@ def scanAndExtract():
 
     count = 0
     # Build dynamic context: what's already found vs. what's still missing
-    _found = get_notes_summary()
-    _missing = get_missing_fields()
+    _found = get_notes_summary(session=session)
+    _missing = get_missing_fields(session=session)
 
     _found_block = (
         "\n".join(f"  {f}: {v[:80]}" for f, v in _found.items())
@@ -966,7 +1023,7 @@ def scanAndExtract():
 
     extractor_user_prompt = f"""Inspect the following webpage and save all newly discovered scholarship information using `save_note`.
 ## Active Research Mission
-{f"Hub: {current_hub['title']} ? {current_hub['discription']}" if current_hub else f"Field: {target_field.get('target', 'General')}" if isinstance(target_field, dict) else "General Admissions"}
+{f"Hub: {active_hub['title']} ? {active_hub['discription']}" if active_hub else f"Field: {active_target.get('target', 'General')}" if isinstance(active_target, dict) else "General Admissions"}
 
 Prioritize finding reliable information for this mission, but do not limit extraction to it. Record any supported fields you discover.
 
@@ -1045,7 +1102,7 @@ Page content:
             if steps.type == "thought":
                 print(f"thought process: \n {steps.summary}")
             elif steps.type == "function_call":
-                result = runFunction(steps.name, steps.arguments)
+                result = runFunction(steps.name, steps.arguments, session=session)
                 function_results.append(
                     {
                         "type": "function_result",
@@ -1067,7 +1124,7 @@ Page content:
         extractor_user_prompt = function_results
         previous_id = interaction.id
 
-    new_notes = notes[notes_before:]
+    new_notes = active_notes[notes_before:]
     if new_notes:
         new_lines = "\n".join(
             f"  - {n['field']}: {str(n['value'])[:80]}" for n in new_notes
@@ -1080,20 +1137,20 @@ Page content:
             "Newly saved on this page: (None - no new target fields found on this page)"
         )
 
-    if current_hub:
-        missing_in_hub = get_hub_missing_fields(current_hub)
+    if active_hub:
+        missing_in_hub = get_hub_missing_fields(active_hub, session=session)
         hub_status = (
-            f"Still missing in '{current_hub['title']}' ({len(missing_in_hub)}):\n"
+            f"Still missing in '{active_hub['title']}' ({len(missing_in_hub)}):\n"
             f"  {', '.join(missing_in_hub) or '(All fields in this hub found!)'}"
         )
     else:
-        all_missing = [t["target"] for t in get_missing_fields()]
+        all_missing = [t["target"] for t in get_missing_fields(session=session)]
         hub_status = (
             f"Still missing across site ({len(all_missing)}):\n"
             f"  {', '.join(all_missing) or '(All fields found!)'}"
         )
 
-    if button_registry:
+    if active_btn_reg:
         guidance = (
             "Next Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, "
             "call clickButton; otherwise call get_links and pick links leading to the missing fields above."
@@ -1101,7 +1158,11 @@ Page content:
     else:
         guidance = "Next Action: Call get_links and pick links that lead to the remaining missing fields above."
 
-    url_path = short_path(page.url) if page and hasattr(page, "url") else "page"
+    url_path = (
+        short_path(active_page.url)
+        if active_page and hasattr(active_page, "url")
+        else "page"
+    )
     return f"[Extraction Summary on {url_path}]\n{yield_msg}\n\n{hub_status}\n\n{guidance}{btn_summary}"
 
 
@@ -1136,11 +1197,13 @@ Additional rules:
 Use only the provided tools: `scanAndExtract`, `clickButton`, `get_links`, `openPage`, `save_results`, `call_user`."""
 
 
-def build_nav_hub_prompt(hub: dict, visited: list) -> str:
+# Builds the Navigator's opening user prompt with live context from the active ResearchSession.
+def build_nav_hub_prompt(hub: dict, visited: list, session=None) -> str:
     """Build the Navigator's opening user message with live context for the active Hub Mission."""
-    found_summary = get_notes_summary()
-    missing_in_hub = get_hub_missing_fields(hub)
-    all_missing = get_missing_fields()
+    found_summary = get_notes_summary(session=session)
+    missing_in_hub = get_hub_missing_fields(hub, session=session)
+    all_missing = get_missing_fields(session=session)
+    start_url = session.start_url if session is not None else START_URL
 
     found_lines = (
         "\n".join(f"  - {f}: {v[:80]}" for f, v in found_summary.items())
@@ -1160,7 +1223,7 @@ def build_nav_hub_prompt(hub: dict, visited: list) -> str:
     return (
         f"Active Research Hub Mission: '{hub['title']}'\n"
         f"Mission Objective: {hub['discription']}\n"
-        f"Starting URL: {START_URL}\n\n"
+        f"Starting URL: {start_url}\n\n"
         f"## Priority Missing Fields for This Hub:\n{hub_missing_names}\n\n"
         f"## Other Missing Fields Across Site:\n{other_missing_names}\n\n"
         f"## Already Found (skip navigating solely for these):\n{found_lines}\n\n"
@@ -1169,11 +1232,12 @@ def build_nav_hub_prompt(hub: dict, visited: list) -> str:
     )
 
 
-def build_nav_user_prompt(active_target, visited):
+# Fallback prompt builder that delegates to build_nav_hub_prompt with the active session.
+def build_nav_user_prompt(active_target, visited, session=None):
     """Fallback legacy prompt builder."""
     if isinstance(active_target, dict) and "target_fields" in active_target:
-        return build_nav_hub_prompt(active_target, visited)
-    return build_nav_hub_prompt(HUB_MISSIONS[0], visited)
+        return build_nav_hub_prompt(active_target, visited, session=session)
+    return build_nav_hub_prompt(HUB_MISSIONS[0], visited, session=session)
 
 
 EXTRACTOR_SYSTEM_PROMPT = f"""You are the information extraction agent for a scholarship research system.
@@ -1221,334 +1285,408 @@ Do not restrict extraction to the active navigation target. The target tells you
 After inspecting the page and recording all supported findings with `save_note`, reply with 'done'."""
 
 
+# Runs a full isolated research job for a target university URL using a request-scoped ResearchSession.
 def start_researching(
-    target_url: str = None, college_name: str = None, fresh: bool = False
+    target_url: str = None,
+    college_name: str = None,
+    fresh: bool = False,
+    job_id: str | None = None,
 ):
     start = time.perf_counter()
-    global target_field, client, START_URL
-    if target_url:
-        set_target_url(target_url)
+    session = ResearchSession(
+        start_url=target_url or START_URL,
+        college_name=college_name,
+        job_id=job_id,
+    )
     if fresh or target_url:
-        reset_research_session(clear_saved_file=fresh)
+        reset_research_session(clear_saved_file=fresh, session=session)
     else:
-        load_previous_results()
+        load_previous_results(session=session)
     nav_reasoning = ""
     total_token_used = 0
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        global page
-        page = browser.new_page()
-        # =====================================================================
-        # Phase 1: Common App Pre-flight Enrichment
-        # Query Common App explore catalog FIRST before launching the expensive crawl.
-        # Resolves 8-12 foundational fields in seconds, clearing them from target_manager.
-        # =====================================================================
-        print("\n" + "=" * 65)
-        print("[CommonApp Pre-flight] Running Common App catalog search FIRST...")
-        print("=" * 65 + "\n")
+    active_client = groq_manager.get_client()
+    total_fields = len(session.target_manager)
 
-        if not college_name:
-            for note in notes:
-                if note.get("field") == "organization" and note.get("value"):
-                    college_name = note["value"]
-                    break
-        if not college_name:
-            parts = urlsplit(START_URL).netloc.lower().removeprefix("www.").split(".")
-            college_name = parts[0].replace("-", " ").title()
+    # Helper to count found fields in this session for SQLite progress updates.
+    def _fields_found_count() -> int:
+        return sum(1 for t in session.target_manager if t["status"] == "found")
 
-        try:
-            run_commonapp_fallback(college_name, playwright_instance=p)
-        except Exception as e:
-            print(f"[CommonApp Pre-flight] Error during initial Common App check: {e}")
-
-        # Refresh next target after Common App pre-flight
-        nxt = next_target_field()
-        if nxt:
-            target_field = nxt
-            print(
-                f"[CommonApp Pre-flight] Remaining navigation target: '{target_field['target']}'"
-            )
-        else:
-            print(
-                "[CommonApp Pre-flight] All targets satisfied from Common App pre-flight!"
-            )
-
-        # =====================================================================
-        # Phase 2: Autonomous Hub Missions Navigation
-        # Replaces 27 individual searches with 3 structured Hub Missions.
-        # Eliminates repeated homepage resets and prevents 20-cycle dead ends.
-        # =====================================================================
-        print(
-            f"\n[Hub Navigator] Beginning structured Hub-based crawl across {len(HUB_MISSIONS)} missions."
-        )
-
-        model_result = None
-        finish_requested = False
-
-        for hub_idx, hub in enumerate(HUB_MISSIONS, 1):
-            global current_hub
-            current_hub = hub
-            if targets_unchecked() == 0:
-                print(
-                    "[Hub Navigator] All targets satisfied across all hubs. Research complete."
+    try:
+        with BROWSER_SEMAPHORE:
+            if job_id:
+                update_job_status(
+                    job_id,
+                    "running",
+                    progress={
+                        "stage": "commonapp_preflight",
+                        "fields_found": _fields_found_count(),
+                        "total_fields": total_fields,
+                    },
                 )
-                break
-
-            missing_in_hub = get_hub_missing_fields(hub)
-            if not missing_in_hub:
-                print(
-                    f"\n[Hub {hub_idx}/3: {hub['title']}] All fields in this hub already found. Skipping."
-                )
-                continue
-
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                page = browser.new_page()
+                session.page = page
+            # =====================================================================
+            # Phase 1: Common App Pre-flight Enrichment
+            # Query Common App explore catalog FIRST before launching the expensive crawl.
+            # Resolves 8-12 foundational fields in seconds, clearing them from target_manager.
+            # =====================================================================
             print("\n" + "=" * 65)
-            print(f"[Hub {hub_idx}/3: {hub['title']}] Starting Mission")
-            print(f"Objective: {hub['discription']}")
-            print(
-                f"Targeting {len(missing_in_hub)} missing field(s): {', '.join(missing_in_hub)}"
-            )
+            print("[CommonApp Pre-flight] Running Common App catalog search FIRST...")
             print("=" * 65 + "\n")
 
-            # Reset to university homepage once per Hub mission
-            page.goto(START_URL, timeout=60000, wait_until="domcontentloaded")
-            message: list = [
-                {"role": "system", "content": NAV_SYSTEM_PROMPT},
-                {"role": "user", "content": build_nav_hub_prompt(hub, visited_links)},
-            ]
-
-            max_cycles = hub.get("max_cycles", 15)
-            hub_cycle = 0
-            no_tool_retries = 0
-
-            while hub_cycle < max_cycles:
-                # Early exit if all target fields in this hub have been extracted
-                if is_hub_completed(hub):
-                    print(
-                        f"\n[Hub {hub_idx}/3] All target fields in '{hub['title']}' found! Concluding hub mission early.\n"
-                    )
-                    break
-
-                hub_cycle += 1
-                print(
-                    f"---------------------- Hub {hub_idx}/3 ({hub['hub_id']}) - Cycle {hub_cycle}/{max_cycles} ----------------------\n"
-                )
-
-                chat_completion = None
-                for attempt in range(1, 4):
-                    try:
-                        # Prune older get_links from conversation history before calling model
-                        message = prune_older_get_links(message)
-                        print(
-                            f"nav model computing .... (attempt {attempt}/3, key #{groq_manager.current_idx})"
-                        )
-                        chat_completion = client.chat.completions.create(
-                            messages=message,
-                            model="openai/gpt-oss-120b",
-                            tools=nav_tools,
-                        )
+            if not college_name:
+                for note in session.notes:
+                    if note.get("field") == "organization" and note.get("value"):
+                        college_name = note["value"]
                         break
-                    except RateLimitError as e:
-                        print(
-                            f"[Groq RateLimitError on key #{groq_manager.current_idx}] {e}"
-                        )
-                        client = groq_manager.rotate_to_next_key()
-                        print(
-                            f"[Groq Key Manager] Rotated to key #{groq_manager.current_idx}. Retrying immediately..."
-                        )
-                        time.sleep(1)
-                        continue
-                    except APIConnectionError as e:
-                        print(f"Connection error: {e}")
-                        if attempt < 3:
-                            time.sleep(10)
-                        else:
-                            break
-                    except BadRequestError as e:
-                        if error_code(
-                            e
-                        ) == "tool_use_failed" or "tool_use_failed" in str(e):
-                            message.append(
-                                {
-                                    "role": "user",
-                                    "content": "openPage accepts link_id as an integer from get_links or a full URL string (e.g. 'https://...'). get_links and scanAndExtract take NO arguments.",
-                                }
-                            )
-                            print(f"tool call glitch, retrying: {e}")
-                            time.sleep(2)
-                            continue
-                        print(f"bad request (not retryable): {e}")
-                        break
-                    except Exception as e:
-                        if (
-                            "429" in str(e)
-                            or "rate_limit" in str(e).lower()
-                            or "tpm" in str(e).lower()
-                        ):
-                            print(
-                                f"[Groq Quota/Rate Limit on key #{groq_manager.current_idx}] {e}"
-                            )
-                            client = groq_manager.rotate_to_next_key()
-                            print(
-                                f"[Groq Key Manager] Rotated to key #{groq_manager.current_idx}. Retrying attempt {attempt}..."
-                            )
-                            time.sleep(1)
-                            continue
-                        if "413" in str(e):
-                            print(f"Request too large, retrying: {e}")
-                            system_msgs = [
-                                m
-                                for m in message
-                                if isinstance(m, dict) and m.get("role") == "system"
-                            ]
-                            non_system = [
-                                m
-                                for m in message
-                                if not (
-                                    isinstance(m, dict) and m.get("role") == "system"
-                                )
-                            ]
-                            if len(non_system) > 6:
-                                non_system = non_system[4:]
-                                message = system_msgs + non_system
-                            continue
-                        if "openPage" in str(e) or "get_links" in str(e):
-                            message.append(
-                                {
-                                    "role": "user",
-                                    "content": "scanAndExtract and get_links take NO arguments. openPage takes integer link_id or direct URL string.",
-                                }
-                            )
-                            continue
-                        print(f"unexpected model error: {e}")
-                        break
-
-                if chat_completion is None:
-                    print(
-                        f"[Hub {hub_idx}/3] Model completion returned None. Ending current hub."
-                    )
-                    break
-
-                usage = chat_completion.usage.prompt_tokens
-                total_token_used += int(usage)
-                try:
-                    reasoning = chat_completion.choices[0].message.reasoning
-                    if reasoning:
-                        nav_reasoning += str(reasoning)
-                except Exception:
-                    pass
-                print(f"done, prompt_tokens used: {usage}")
-
-                response = chat_completion.choices[0].message
-                message.append(response)
-
-                if response.tool_calls:
-                    no_tool_retries = 0
-                    for tool_call in response.tool_calls:
-                        function_name = tool_call.function.name.split("<|")[0].strip()
-                        tool_names[tool_call.id] = function_name
-                        args_raw = tool_call.function.arguments
-                        arguments = json.loads(args_raw) if args_raw else ""
-                        print(f"{function_name}({arguments}) called")
-                        function_response = runFunction(function_name, arguments)
-                        if function_name == "get_links":
-                            link_list_info[tool_call.id] = {
-                                "path": short_path(page.url),
-                                "count": str(function_response).count("\n"),
-                            }
-                        elif function_name == "save_results":
-                            finish_requested = True
-                        message.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": tool_call.id,
-                                "content": str(function_response),
-                            }
-                        )
-                        nav_reasoning += f". function response: {function_response}"
-                    if finish_requested:
-                        print(
-                            f"[Hub {hub_idx}/3] Navigator concluded current mission via save_results. Advancing to next hub."
-                        )
-                        finish_requested = False
-                        break
-                else:
-                    print(
-                        f"Navigator text response (no tool call): \n{response.content}"
-                    )
-                    no_tool_retries += 1
-                    if no_tool_retries >= 3:
-                        print(
-                            f"[Hub {hub_idx}/3] Navigator responded without tool calls 3 times. Advancing to next hub."
-                        )
-                        break
-                    message.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                f"You responded with text instead of calling a tool. You must use your navigation tools to make progress. "
-                                f"Please continue researching for '{hub['title']}' using `get_links`, `openPage`, `scanAndExtract`, or `clickButton`."
-                            ),
-                        }
-                    )
-
-        # Fallback: If missing fields remain after primary site crawl, enrich via Common App
-        missing_fields = get_missing_fields()  # marked
-        if missing_fields:
-            print(f"\n{'=' * 65}")
-            print(
-                f"[Fallback] Primary site crawl completed, but {len(missing_fields)} field(s) are still missing:"
-            )
-            for mf in missing_fields:
-                print(f"  - {mf['target']}")
-            print("Triggering Common App Fallback Engine...")
-            print(f"{'=' * 65}\n")
-
-            # Determine college name for search
-            college_name = None
-            for note in notes:
-                if note.get("field") == "organization" and note.get("value"):
-                    college_name = note["value"]
-                    break
             if not college_name:
                 parts = (
-                    urlsplit(START_URL).netloc.lower().removeprefix("www.").split(".")
+                    urlsplit(session.start_url)
+                    .netloc.lower()
+                    .removeprefix("www.")
+                    .split(".")
                 )
                 college_name = parts[0].replace("-", " ").title()
 
             try:
-                run_commonapp_fallback(college_name, playwright_instance=p)
+                run_commonapp_fallback(
+                    college_name, playwright_instance=p, session=session
+                )
             except Exception as e:
-                print(f"[Fallback] Common App fallback encountered error: {e}")
-        end = time.perf_counter()
-        total_excution_duration = f"total excution duration: {end - start:.3f}"
-        print(
-            f"\n +++++++++++ time:{total_excution_duration}s, total token: {total_token_used} ++++++++++++++++++++"
-        )
-        nav_walkthrough_record(
-            message,
-            page_history,
-            visited_links,
-            nav_reasoning,
-            total_excution_duration,
-            total_token_used,
-        )
-        # Use the model's direct JSON output if available; otherwise assemble from saved notes.
-        if model_result is not None:
-            output_path = "scholarship_result.json"
-            with open(output_path, "a", encoding="utf-8") as f:
-                json.dump(model_result, f, indent=2, ensure_ascii=False)
-            print(f"Result saved to {output_path}")
-            final_result = model_result
-            print("and this is the assembled result from saved notes.")
-            final_result = save_results()
-        else:
-            print("No direct JSON from model — assembling result from saved notes.")
-            final_result = save_results()
-        print(
-            f"Final extracted data:\n{json.dumps(final_result, indent=2, ensure_ascii=False)}"
-        )
-        browser.close()
-        return final_result
+                print(
+                    f"[CommonApp Pre-flight] Error during initial Common App check: {e}"
+                )
+
+            # Refresh next target after Common App pre-flight
+            nxt = next_target_field(session=session)
+            if nxt:
+                session.target_field = nxt
+                print(
+                    f"[CommonApp Pre-flight] Remaining navigation target: '{session.target_field['target']}'"
+                )
+            else:
+                print(
+                    "[CommonApp Pre-flight] All targets satisfied from Common App pre-flight!"
+                )
+
+            # =====================================================================
+            # Phase 2: Autonomous Hub Missions Navigation
+            # Replaces 27 individual searches with 3 structured Hub Missions.
+            # Eliminates repeated homepage resets and prevents 20-cycle dead ends.
+            # =====================================================================
+            print(
+                f"\n[Hub Navigator] Beginning structured Hub-based crawl across {len(HUB_MISSIONS)} missions."
+            )
+
+            model_result = None
+            finish_requested = False
+
+            for hub_idx, hub in enumerate(HUB_MISSIONS, 1):
+                session.current_hub = hub
+                if targets_unchecked(session=session) == 0:
+                    print(
+                        "[Hub Navigator] All targets satisfied across all hubs. Research complete."
+                    )
+                    break
+
+                missing_in_hub = get_hub_missing_fields(hub, session=session)
+                if not missing_in_hub:
+                    print(
+                        f"\n[Hub {hub_idx}/3: {hub['title']}] All fields in this hub already found. Skipping."
+                    )
+                    continue
+
+                print("\n" + "=" * 65)
+                print(f"[Hub {hub_idx}/3: {hub['title']}] Starting Mission")
+                print(f"Objective: {hub['discription']}")
+                print(
+                    f"Targeting {len(missing_in_hub)} missing field(s): {', '.join(missing_in_hub)}"
+                )
+                print("=" * 65 + "\n")
+
+                if job_id:
+                    update_job_progress(
+                        job_id,
+                        {
+                            "stage": hub["hub_id"],
+                            "hub_title": hub["title"],
+                            "hub_index": hub_idx,
+                            "total_hubs": len(HUB_MISSIONS),
+                            "fields_found": _fields_found_count(),
+                            "total_fields": total_fields,
+                        },
+                    )
+
+                # Reset to university homepage once per Hub mission
+                page.goto(session.start_url, timeout=60000, wait_until="domcontentloaded")
+                message: list = [
+                    {"role": "system", "content": NAV_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": build_nav_hub_prompt(
+                            hub, session.visited_links, session=session
+                        ),
+                    },
+                ]
+
+                max_cycles = hub.get("max_cycles", 15)
+                hub_cycle = 0
+                no_tool_retries = 0
+
+                while hub_cycle < max_cycles:
+                    # Early exit if all target fields in this hub have been extracted
+                    if is_hub_completed(hub, session=session):
+                        print(
+                            f"\n[Hub {hub_idx}/3] All target fields in '{hub['title']}' found! Concluding hub mission early.\n"
+                        )
+                        break
+
+                    hub_cycle += 1
+                    print(
+                        f"---------------------- Hub {hub_idx}/3 ({hub['hub_id']}) - Cycle {hub_cycle}/{max_cycles} ----------------------\n"
+                    )
+
+                    chat_completion = None
+                    for attempt in range(1, 4):
+                        try:
+                            # Prune older get_links from conversation history before calling model
+                            message = prune_older_get_links(message, session=session)
+                            print(
+                                f"nav model computing .... (attempt {attempt}/3, key #{groq_manager.current_idx})"
+                            )
+                            chat_completion = active_client.chat.completions.create(
+                                messages=message,
+                                model="openai/gpt-oss-120b",
+                                tools=nav_tools,
+                            )
+                            break
+                        except RateLimitError as e:
+                            print(
+                                f"[Groq RateLimitError on key #{groq_manager.current_idx}] {e}"
+                            )
+                            active_client = groq_manager.rotate_to_next_key()
+                            print(
+                                f"[Groq Key Manager] Rotated to key #{groq_manager.current_idx}. Retrying immediately..."
+                            )
+                            time.sleep(1)
+                            continue
+                        except APIConnectionError as e:
+                            print(f"Connection error: {e}")
+                            if attempt < 3:
+                                time.sleep(10)
+                            else:
+                                break
+                        except BadRequestError as e:
+                            if error_code(
+                                e
+                            ) == "tool_use_failed" or "tool_use_failed" in str(e):
+                                message.append(
+                                    {
+                                        "role": "user",
+                                        "content": "openPage accepts link_id as an integer from get_links or a full URL string (e.g. 'https://...'). get_links and scanAndExtract take NO arguments.",
+                                    }
+                                )
+                                print(f"tool call glitch, retrying: {e}")
+                                time.sleep(2)
+                                continue
+                            print(f"bad request (not retryable): {e}")
+                            break
+                        except Exception as e:
+                            if (
+                                "429" in str(e)
+                                or "rate_limit" in str(e).lower()
+                                or "tpm" in str(e).lower()
+                            ):
+                                print(
+                                    f"[Groq Quota/Rate Limit on key #{groq_manager.current_idx}] {e}"
+                                )
+                                active_client = groq_manager.rotate_to_next_key()
+                                print(
+                                    f"[Groq Key Manager] Rotated to key #{groq_manager.current_idx}. Retrying attempt {attempt}..."
+                                )
+                                time.sleep(1)
+                                continue
+                            if "413" in str(e):
+                                print(f"Request too large, retrying: {e}")
+                                system_msgs = [
+                                    m
+                                    for m in message
+                                    if isinstance(m, dict) and m.get("role") == "system"
+                                ]
+                                non_system = [
+                                    m
+                                    for m in message
+                                    if not (
+                                        isinstance(m, dict)
+                                        and m.get("role") == "system"
+                                    )
+                                ]
+                                if len(non_system) > 6:
+                                    non_system = non_system[4:]
+                                    message = system_msgs + non_system
+                                continue
+                            if "openPage" in str(e) or "get_links" in str(e):
+                                message.append(
+                                    {
+                                        "role": "user",
+                                        "content": "scanAndExtract and get_links take NO arguments. openPage takes integer link_id or direct URL string.",
+                                    }
+                                )
+                                continue
+                            print(f"unexpected model error: {e}")
+                            break
+
+                    if chat_completion is None:
+                        print(
+                            f"[Hub {hub_idx}/3] Model completion returned None. Ending current hub."
+                        )
+                        break
+
+                    usage = chat_completion.usage.prompt_tokens  # type: ignore
+                    total_token_used += int(usage)
+                    try:
+                        reasoning = chat_completion.choices[0].message.reasoning
+                        if reasoning:
+                            nav_reasoning += str(reasoning)
+                    except Exception:
+                        pass
+                    print(f"done, prompt_tokens used: {usage}")
+
+                    response = chat_completion.choices[0].message
+                    message.append(response)
+
+                    if response.tool_calls:
+                        no_tool_retries = 0
+                        for tool_call in response.tool_calls:
+                            function_name = tool_call.function.name.split("<|")[0].strip()
+                            session.tool_names[tool_call.id] = function_name
+                            args_raw = tool_call.function.arguments
+                            arguments = json.loads(args_raw) if args_raw else ""
+                            print(f"{function_name}({arguments}) called")
+                            function_response = runFunction(
+                                function_name, arguments, session=session
+                            )
+                            if function_name == "get_links":
+                                session.link_list_info[tool_call.id] = {
+                                    "path": short_path(page.url),
+                                    "count": str(function_response).count("\n"),
+                                }
+                            elif function_name == "save_results":
+                                finish_requested = True
+                            message.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": tool_call.id,
+                                    "content": str(function_response),
+                                }
+                            )
+                            nav_reasoning += f". function response: {function_response}"
+                        if finish_requested:
+                            print(
+                                f"[Hub {hub_idx}/3] Navigator concluded current mission via save_results. Advancing to next hub."
+                            )
+                            finish_requested = False
+                            break
+                    else:
+                        print(
+                            f"Navigator text response (no tool call): \n{response.content}"
+                        )
+                        no_tool_retries += 1
+                        if no_tool_retries >= 3:
+                            print(
+                                f"[Hub {hub_idx}/3] Navigator responded without tool calls 3 times. Advancing to next hub."
+                            )
+                            break
+                        message.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"You responded with text instead of calling a tool. You must use your navigation tools to make progress. "
+                                    f"Please continue researching for '{hub['title']}' using `get_links`, `openPage`, `scanAndExtract`, or `clickButton`."
+                                ),
+                            }
+                        )
+
+            # Fallback: If missing fields remain after primary site crawl, enrich via Common App
+            missing_fields = get_missing_fields(session=session)  # marked
+            if missing_fields:
+                print(f"\n{'=' * 65}")
+                print(
+                    f"[Fallback] Primary site crawl completed, but {len(missing_fields)} field(s) are still missing:"
+                )
+                for mf in missing_fields:
+                    print(f"  - {mf['target']}")
+                print("Triggering Common App Fallback Engine...")
+                print(f"{'=' * 65}\n")
+
+                # Determine college name for search
+                college_name = None
+                for note in session.notes:
+                    if note.get("field") == "organization" and note.get("value"):
+                        college_name = note["value"]
+                        break
+                if not college_name:
+                    parts = (
+                        urlsplit(session.start_url)
+                        .netloc.lower()
+                        .removeprefix("www.")
+                        .split(".")
+                    )
+                    college_name = parts[0].replace("-", " ").title()
+
+                if job_id:
+                    update_job_progress(
+                        job_id,
+                        {
+                            "stage": "commonapp_fallback",
+                            "fields_found": _fields_found_count(),
+                            "total_fields": total_fields,
+                        },
+                    )
+                try:
+                    run_commonapp_fallback(
+                        college_name, playwright_instance=p, session=session
+                    )
+                except Exception as e:
+                    print(f"[Fallback] Common App fallback encountered error: {e}")
+            end = time.perf_counter()
+            total_excution_duration = f"total excution duration: {end - start:.3f}"
+            print(
+                f"\n +++++++++++ time:{total_excution_duration}s, total token: {total_token_used} ++++++++++++++++++++"
+            )
+            nav_walkthrough_record(
+                message,
+                session.page_history,
+                session.visited_links,
+                nav_reasoning,
+                total_excution_duration,
+                total_token_used,
+                session_notes=session.notes,
+            )
+            # Assemble result from this session's saved notes into its isolated output file.
+            print("Assembling result from saved notes.")
+            final_result = session.save_results()
+            print(
+                f"Final extracted data:\n{json.dumps(final_result, indent=2, ensure_ascii=False)}"
+            )
+            browser.close()
+            if job_id:
+                complete_job(
+                    job_id,
+                    final_result,
+                    progress={
+                        "stage": "completed",
+                        "fields_found": _fields_found_count(),
+                        "total_fields": total_fields,
+                    },
+                )
+            return final_result
+    except Exception as e:
+        if job_id:
+            fail_job(job_id, f"{type(e).__name__}: {e}")
+        raise
 
 
 if __name__ == "__main__":

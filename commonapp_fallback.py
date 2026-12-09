@@ -386,18 +386,22 @@ def find_and_scrape_college(page, college_name: str) -> tuple[str, str]:
     return full_text, primary_url
 
 
+# Extracts missing admissions fields from Common App text and saves them into the provided session.
 def extract_notes_from_commonapp_text(
-    text: str, college_name: str, page_url: str = "https://www.commonapp.org"
+    text: str,
+    college_name: str,
+    page_url: str = "https://www.commonapp.org",
+    session=None,
 ) -> list[dict]:
     """
     Uses Gemini (gemini-3.5-flash-lite) to extract admissions facts from the scraped Common App text,
-    specifically focusing on currently missing fields.
+    specifically focusing on currently missing fields in the active session.
     Calls save_note() for every field found.
     """
     if not text or "error" in page_url.lower():
         return []
 
-    missing = get_missing_fields()
+    missing = get_missing_fields(session=session)
     if not missing:
         print("[CommonApp Extractor] No missing fields remaining. Skipping extraction.")
         return []
@@ -483,7 +487,7 @@ Common App Page Text:
             else:
                 val_str = str(value).strip()
 
-            save_note(field_name, val_str, page=mock_page)
+            save_note(field_name, val_str, page=mock_page, session=session)
             saved_items.append({"field": field_name, "value": val_str})
             print(
                 f"[CommonApp Extractor] Saved note for '{field_name}' -> {val_str[:80]}"
@@ -496,7 +500,10 @@ Common App Page Text:
         return []
 
 
-def _execute_fallback_with_playwright(p, college_name: str) -> list[dict]:
+# Runs Common App scraping and Gemini extraction using the given Playwright instance and session.
+def _execute_fallback_with_playwright(
+    p, college_name: str, session=None
+) -> list[dict]:
     """Helper that runs the browser automation using the provided Playwright instance."""
     browser = p.chromium.launch(headless=True, args=["--start-maximized"])
     context = browser.new_context(no_viewport=True)
@@ -514,7 +521,7 @@ def _execute_fallback_with_playwright(p, college_name: str) -> list[dict]:
             f"[CommonApp Fallback] Scraped {len(scraped_text)} characters from {source_url}. Running Gemini extraction..."
         )
         recovered = extract_notes_from_commonapp_text(
-            scraped_text, college_name, page_url=source_url
+            scraped_text, college_name, page_url=source_url, session=session
         )
 
         print(
@@ -533,10 +540,13 @@ def _execute_fallback_with_playwright(p, college_name: str) -> list[dict]:
             pass
 
 
-def run_commonapp_fallback(college_name: str, playwright_instance=None) -> list[dict]:
+# Main fallback entry point; enriches missing fields in the given session from Common App.
+def run_commonapp_fallback(
+    college_name: str, playwright_instance=None, session=None
+) -> list[dict]:
     """
     Main fallback entry point called by playwright_tools.py.
-    Orchestrates search, scraping, and Gemini extraction.
+    Orchestrates search, scraping, and Gemini extraction for the active ResearchSession.
     """
     print(f"\n{'=' * 65}")
     print(
@@ -544,7 +554,7 @@ def run_commonapp_fallback(college_name: str, playwright_instance=None) -> list[
     )
     print(f"{'=' * 65}")
 
-    missing_start = get_missing_fields()
+    missing_start = get_missing_fields(session=session)
     if not missing_start:
         print(
             "[CommonApp Fallback] All fields are already satisfied. No fallback required."
@@ -553,7 +563,9 @@ def run_commonapp_fallback(college_name: str, playwright_instance=None) -> list[
 
     # If an active Playwright instance was provided from outer context, use it directly
     if playwright_instance is not None:
-        return _execute_fallback_with_playwright(playwright_instance, college_name)
+        return _execute_fallback_with_playwright(
+            playwright_instance, college_name, session=session
+        )
 
     # Check whether we are running inside an active asyncio event loop
     try:
@@ -571,13 +583,15 @@ def run_commonapp_fallback(college_name: str, playwright_instance=None) -> list[
 
             def _threaded_runner():
                 with sync_playwright() as p:
-                    return _execute_fallback_with_playwright(p, college_name)
+                    return _execute_fallback_with_playwright(
+                        p, college_name, session=session
+                    )
 
             future = executor.submit(_threaded_runner)
             return future.result()
     else:
         with sync_playwright() as p:
-            return _execute_fallback_with_playwright(p, college_name)
+            return _execute_fallback_with_playwright(p, college_name, session=session)
 
 
 if __name__ == "__main__":

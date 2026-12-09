@@ -1,7 +1,11 @@
+import copy
 import json
 import os
 import re
+import threading
+import uuid
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
@@ -11,12 +15,15 @@ from groq import Groq
 load_dotenv()
 
 START_URL = "https://www.gatech.edu/"
+RESULTS_DIR = Path("results")
+FILE_WRITE_LOCK = threading.Lock()
 
 
 class GroqKeyManager:
-    """Manages a pool of Groq API keys with round-robin rotation and automatic failover on rate limits."""
+    """Manages a pool of Groq API keys with thread-safe round-robin rotation and automatic failover on rate limits."""
 
     def __init__(self):
+        self._lock = threading.Lock()
         candidate_vars = [
             "GROQ_API_KEY",
             "GROQ_API_KEY2",
@@ -45,20 +52,24 @@ class GroqKeyManager:
                 f"[GroqKeyManager] Initialized with pool of {len(self.keys)} Groq key(s)."
             )
 
+    # Returns a Groq client initialized with the currently active API key.
     def get_client(self) -> Groq:
-        if not self.keys:
-            return Groq(api_key="missing")
-        return Groq(api_key=self.keys[self.current_idx])
+        with self._lock:
+            if not self.keys:
+                return Groq(api_key="missing")
+            return Groq(api_key=self.keys[self.current_idx])
 
+    # Advances to the next API key in the pool in a thread-safe manner and returns a new client.
     def rotate_to_next_key(self) -> Groq:
-        if not self.keys:
-            return Groq(api_key="missing")
-        old_idx = self.current_idx
-        self.current_idx = (self.current_idx + 1) % len(self.keys)
-        print(
-            f"[GroqKeyManager] Rotated active key: #{old_idx} -> #{self.current_idx} (of {len(self.keys)} total keys)."
-        )
-        return self.get_client()
+        with self._lock:
+            if not self.keys:
+                return Groq(api_key="missing")
+            old_idx = self.current_idx
+            self.current_idx = (self.current_idx + 1) % len(self.keys)
+            print(
+                f"[GroqKeyManager] Rotated active key: #{old_idx} -> #{self.current_idx} (of {len(self.keys)} total keys)."
+            )
+            return Groq(api_key=self.keys[self.current_idx])
 
 
 groq_manager = GroqKeyManager()
@@ -523,21 +534,114 @@ HUB_MISSIONS = [
 ]
 
 
-def get_hub_missing_fields(hub: dict) -> list[str]:
+# Returns the list of target field names in the given hub that are not yet marked as found.
+def get_hub_missing_fields(hub: dict, session=None) -> list[str]:
     """Return list of target names in the specified hub that are not yet found."""
+    tm = session.target_manager if session is not None else target_manager
     return [
         f
         for f in hub["target_fields"]
-        if any(t["target"] == f and t["status"] != "found" for t in target_manager)
+        if any(t["target"] == f and t["status"] != "found" for t in tm)
     ]
 
 
-def is_hub_completed(hub: dict) -> bool:
+# Checks whether all target fields in the specified hub have been found.
+def is_hub_completed(hub: dict, session=None) -> bool:
     """Check if all target fields in the hub have been found."""
-    return len(get_hub_missing_fields(hub)) == 0
+    return len(get_hub_missing_fields(hub, session=session)) == 0
 
 
-notes = []  # every saved note lives here, in your Python code
+class ResearchSession:
+    """Encapsulates all per-request mutable state so concurrent FastAPI requests stay isolated."""
+
+    # Initializes an isolated research session with fresh target state, link registries, and output path.
+    def __init__(
+        self,
+        start_url: str = START_URL,
+        college_name: str | None = None,
+        job_id: str | None = None,
+    ):
+        self.job_id = job_id or str(uuid.uuid4())
+        self.start_url = start_url or START_URL
+        self.base_domain = (
+            urlsplit(self.start_url).netloc.lower().removeprefix("www.")
+        )
+        self.college_name = college_name
+        self.page = None
+        self.notes = []
+        self.target_manager = copy.deepcopy(target_manager)
+        self.target_field = self.next_target_field()
+        self.current_hub = None
+        self.visited_links = []
+        self.page_history = []
+        self.link_registry = {}
+        self.url_to_id = {}
+        self.button_registry = {}
+        self.tool_names = {}
+        self.link_list_info = {}
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+        self.output_path = str(RESULTS_DIR / f"{self.job_id}.json")
+
+    # Updates the session's starting URL and recalculates its base domain.
+    def set_target_url(self, url: str):
+        self.start_url = url
+        self.base_domain = urlsplit(url).netloc.lower().removeprefix("www.")
+        print(
+            f"[Research Config:{self.job_id[:8]}] Target URL set to: {self.start_url} (base domain: {self.base_domain})"
+        )
+
+    # Registers a URL in this session's link registry and returns its integer ID.
+    def register_url(self, url: str) -> int:
+        if url not in self.url_to_id:
+            new_id = len(self.url_to_id) + 1
+            self.url_to_id[url] = new_id
+            self.link_registry[new_id] = url
+        return self.url_to_id[url]
+
+    # Counts how many target fields in this session still have status 'unknown'.
+    def targets_unchecked(self) -> int:
+        return sum(1 for t in self.target_manager if t["status"] == "unknown")
+
+    # Returns the next unchecked target field dictionary in this session, or None.
+    def next_target_field(self):
+        for selected_target in self.target_manager:
+            if selected_target["status"] == "unknown":
+                return selected_target
+        return None
+
+    # Returns a mapping of field name to latest recorded value for this session.
+    def get_notes_summary(self) -> dict:
+        return {note["field"]: note["value"] for note in self.notes}
+
+    # Returns all target field dicts in this session that are still 'unknown'.
+    def get_missing_fields(self) -> list:
+        return [t for t in self.target_manager if t["status"] == "unknown"]
+
+    # Returns target field names in the given hub that are not yet 'found' in this session.
+    def get_hub_missing_fields(self, hub: dict) -> list[str]:
+        return [
+            f
+            for f in hub["target_fields"]
+            if any(
+                t["target"] == f and t["status"] != "found"
+                for t in self.target_manager
+            )
+        ]
+
+    # Checks if all target fields in the specified hub are 'found' in this session.
+    def is_hub_completed(self, hub: dict) -> bool:
+        return len(self.get_hub_missing_fields(hub)) == 0
+
+    # Records a single extracted fact into this session's notes and updates target status.
+    def save_note(self, field, value, page=None):
+        return save_note(field, value, page=page, session=self)
+
+    # Assembles this session's notes into final JSON and writes it to its isolated result file.
+    def save_results(self):
+        return save_results(session=self)
+
+
+notes = []  # legacy fallback only when no ResearchSession is passed
 target_field = None
 
 # tools discriptions
@@ -653,7 +757,10 @@ nav_tools: list = [
 
 
 # target control
-def targets_unchecked():
+# Counts how many target fields still have status 'unknown' for the given session or legacy globals.
+def targets_unchecked(session=None):
+    if session is not None:
+        return session.targets_unchecked()
     unchecked = []
     for selected_target in target_manager:
         if selected_target["status"] == "unknown":
@@ -661,7 +768,10 @@ def targets_unchecked():
     return len(unchecked)
 
 
-def next_target_field():
+# Returns the next target field with status 'unknown' for the given session or legacy globals.
+def next_target_field(session=None):
+    if session is not None:
+        return session.next_target_field()
     next_target = {}
     for selected_target in target_manager:
         if selected_target["status"] == "unknown":
@@ -670,25 +780,38 @@ def next_target_field():
     return None
 
 
-def get_notes_summary():
+# Returns a dict mapping each recorded field name to its latest value.
+def get_notes_summary(session=None):
     """Return a dict of field -> latest recorded value for all fields that have a note."""
+    if session is not None:
+        return session.get_notes_summary()
     summary = {}
     for note in notes:
         summary[note["field"]] = note["value"]  # last value wins per field
     return summary
 
 
-def get_missing_fields():
+# Returns a list of target field dicts that are still marked 'unknown'.
+def get_missing_fields(session=None):
     """Return list of target dicts that are still 'unknown' (not yet found)."""
+    if session is not None:
+        return session.get_missing_fields()
     return [t for t in target_manager if t["status"] == "unknown"]
 
 
-# load previously saved results on scholarship_result.json to continue form where you left off in a new session
-def load_previous_results():
+# load previously saved results on scholarship_result.json (or session file) to continue from where you left off
+def load_previous_results(session=None, file_path: str | None = None):
     global notes, target_field
-    if os.path.exists("scholarship_result.json"):
+    target_path = file_path or (
+        session.output_path
+        if session is not None and os.path.exists(session.output_path)
+        else "scholarship_result.json"
+    )
+    active_notes = session.notes if session is not None else notes
+    active_tm = session.target_manager if session is not None else target_manager
+    if os.path.exists(target_path):
         try:
-            with open("scholarship_result.json", "r", encoding="utf-8") as f:
+            with open(target_path, "r", encoding="utf-8") as f:
                 saved = json.load(f)
             if isinstance(saved, dict):
                 loaded_count = 0
@@ -701,22 +824,26 @@ def load_previous_results():
                                 val_str = ", ".join(str(item) for item in v)
                         else:
                             val_str = str(v)
-                        notes.append(
+                        active_notes.append(
                             {"field": k, "value": val_str, "source": "saved_results"}
                         )
-                        for t in target_manager:
+                        for t in active_tm:
                             if t["target"] == k:
                                 t["status"] = "found"
                                 loaded_count += 1
                 print(
-                    f"Resumed {loaded_count} previously found fields from scholarship_result.json"
+                    f"Resumed {loaded_count} previously found fields from {target_path}"
                 )
         except Exception as e:
             print(f"Could not load previous results: {e}")
 
 
-def set_target_url(url: str):
+# Sets the target URL and base domain on the provided session or legacy globals.
+def set_target_url(url: str, session=None):
     """Dynamically set the research target URL and recalculate BASE_DOMAIN."""
+    if session is not None:
+        session.set_target_url(url)
+        return
     global START_URL, BASE_DOMAIN
     START_URL = url
     BASE_DOMAIN = urlsplit(url).netloc.lower().removeprefix("www.")
@@ -725,8 +852,21 @@ def set_target_url(url: str):
     )
 
 
-def reset_research_session(clear_saved_file: bool = False):
+# Resets in-memory notes and target statuses for the given session or legacy globals.
+def reset_research_session(clear_saved_file: bool = False, session=None):
     """Reset in-memory notes and target statuses for a fresh university crawl."""
+    if session is not None:
+        session.notes.clear()
+        session.target_field = None
+        for t in session.target_manager:
+            t["status"] = "unknown"
+        if clear_saved_file and os.path.exists(session.output_path):
+            try:
+                os.remove(session.output_path)
+            except Exception as e:
+                print(f"[Research Session] Warning clearing {session.output_path}: {e}")
+        print(f"[Research Session:{session.job_id[:8]}] Session state reset for fresh crawl.")
+        return
     global notes, target_field
     notes.clear()
     target_field = None
@@ -945,30 +1085,42 @@ def parse_deadlines_with_llm(deadline_texts: list[str]) -> list[dict]:
 
 
 # save_note to cache notes after extraction, save_results() returns json valid output from the saved notes
-def save_note(field, value, page=None):
+# Stores one extracted fact into the session's (or fallback global) notes list and marks the field as found.
+def save_note(field, value, page=None, session=None):
     """Store one fact. The source URL is stamped by YOUR code, so the model can't invent it."""
     global target_field
     if field not in NOTE_FIELDS:
         return f"error: unknown field '{field}'. Use one of: {', '.join(NOTE_FIELDS)}"
-    source_url = page.url if page is not None and hasattr(page, "url") else "unknown"
+    active_page = page if page is not None else (session.page if session is not None else None)
+    source_url = (
+        active_page.url
+        if active_page is not None and hasattr(active_page, "url")
+        else "unknown"
+    )
     note_entery = {
         "field": field,
         "value": value,
         "source": source_url,  # the page the model is on at the moment it saves the note
     }
-    notes.append(note_entery)
-    for t in target_manager:
+    active_notes = session.notes if session is not None else notes
+    active_tm = session.target_manager if session is not None else target_manager
+    active_notes.append(note_entery)
+    for t in active_tm:
         if t["target"] == field:
             t["status"] = "found"
-    if target_field and target_field.get("target") == field:
+    if session is not None:
+        if session.target_field and session.target_field.get("target") == field:
+            session.target_field["status"] = "found"
+    elif target_field and target_field.get("target") == field:
         target_field["status"] = "found"
 
     print(f"\n saved note: {note_entery} \n")
-    return f"saved ({len(notes)} notes)"  # short confirmation only, not the facts
+    return f"saved ({len(active_notes)} notes)"  # short confirmation only, not the facts
 
 
-def save_results():
-    """Assemble raw notes into the target JSON and write it to scholarship_result.json."""
+# Assembles recorded notes into the final structured JSON and writes it to the session's output file.
+def save_results(session=None):
+    """Assemble raw notes into the target JSON and write it to the session output file."""
     list_fields = {
         "eligible_countries",
         "fields",
@@ -1017,9 +1169,10 @@ def save_results():
     }
 
     bool_vals = ["need_blind", "sat_required", "english_proficiency_required"]
+    active_notes = session.notes if session is not None else notes
 
     deadline_notes = []
-    for note in notes:
+    for note in active_notes:
         field = note["field"]
         value = note["value"]
         if field == "deadline":
@@ -1056,10 +1209,18 @@ def save_results():
     else:
         result["deadline"] = []
 
-    output_path = "scholarship_result.json"
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(result, f, indent=2, ensure_ascii=False)
-    print(f"Result saved to {output_path}")
+    if session is not None:
+        result["job_id"] = session.job_id
+        output_path = session.output_path
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=2, ensure_ascii=False)
+        print(f"Result saved to {output_path}")
+    else:
+        output_path = "scholarship_result.json"
+        with FILE_WRITE_LOCK:
+            with open(output_path, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2, ensure_ascii=False)
+        print(f"Result saved to {output_path}")
     return result
 
 
@@ -1116,7 +1277,8 @@ def tokens(text):
     return [t for t in re.split(r"[^a-z0-9]+", text.lower()) if t]
 
 
-def is_junk(label, url):
+# Checks whether a candidate link should be filtered out (bad scheme, social, external domain, or junk keyword).
+def is_junk(label, url, base_domain=None):
     """Return a short reason string if the link should be dropped, or None if it's fine.
     Call it once with label="" (URL checks only, before the slow label lookup),
     then again with the real label."""
@@ -1129,7 +1291,8 @@ def is_junk(label, url):
     if any(host == d or host.endswith("." + d) for d in SOCIAL_DOMAINS):
         return "social"
     # same site only: the base domain itself or any of its subdomains
-    if not (host == BASE_DOMAIN or host.endswith("." + BASE_DOMAIN)):
+    allowed_domain = base_domain or BASE_DOMAIN
+    if not (host == allowed_domain or host.endswith("." + allowed_domain)):
         return "other domain"
     words = set(tokens(parts.path)) | set(
         tokens(label)
@@ -1167,6 +1330,7 @@ def filter_candidates_for_llm(candidates):
     return filtered
 
 
+# Uses an LLM to select which expandable controls on the page are relevant to scholarship/admissions research.
 def ask_llm_for_relevant_controls(candidates):
     filtered = filter_candidates_for_llm(candidates)
     if not filtered:
@@ -1196,8 +1360,10 @@ def ask_llm_for_relevant_controls(candidates):
         "Which control IDs should be opened? Return only a JSON array of integers."
     )
 
+    content = ""
     try:
-        response = client.chat.completions.create(
+        active_client = groq_manager.get_client()
+        response = active_client.chat.completions.create(
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -1249,24 +1415,28 @@ def clean_text(text):
 
 
 # main loop helpers
-def interrupt_and_change(page, message, target_field, count=0):
+# Marks an exhausted target field as notFound and navigates back to the session's start URL.
+def interrupt_and_change(page, message, target_field, count=0, session=None):
     print("interrupted at iteration limit ---------")
-    for tf in target_manager:
+    active_tm = session.target_manager if session is not None else target_manager
+    for tf in active_tm:
         if tf["target"] == target_field["target"]:
             tf["status"] = "notFound"
     target_field["status"] = "notFound"
-    next_target = next_target_field()
+    next_target = next_target_field(session=session)
     if next_target is None:
         print("No more unchecked targets remaining.")
         return None
     print(
         f"target {target_field['target']} exhausted its search budget. Switching to next target: {next_target['target']}"
     )
-    page.goto(START_URL, timeout=60000, wait_until="domcontentloaded")
+    start_url = session.start_url if session is not None else START_URL
+    page.goto(start_url, timeout=60000, wait_until="domcontentloaded")
     return next_target
 
 
 # recording walktrough
+# Appends a thread-safe research execution report to message_history.txt.
 def nav_walkthrough_record(
     message,
     page_history,
@@ -1274,16 +1444,18 @@ def nav_walkthrough_record(
     nav_reasoning,
     total_excution_duration,
     total_token_used,
+    session_notes=None,
 ):
     try:
         now = datetime.now()
+        active_notes = session_notes if session_notes is not None else notes
         context_report = f"""
         report---{now}
         {message}
         
         saved notes -----
 
-            {notes}
+            {active_notes}
 
         visited Links ===============
         
@@ -1307,16 +1479,46 @@ def nav_walkthrough_record(
 
 ---------------------=========================--------------------------------==========================------------------------
     """
-        with open("message_history.txt", "a", encoding="utf-8") as f:
-            f.write(str(context_report))
+        with FILE_WRITE_LOCK:
+            with open("message_history.txt", "a", encoding="utf-8") as f:
+                f.write(str(context_report))
     except Exception as e:
         print(f"error making an entery: {e}")
 
 
-def previous_result():
+# Reads a previously saved JSON result by job_id (from SQLite or disk), or falls back to the latest result.
+def previous_result(job_id: str | None = None):
+    from db import get_job, get_latest_completed_job
+
+    if job_id:
+        job = get_job(job_id)
+        if job and job.get("result") is not None:
+            return job["result"]
+        safe_id = Path(job_id).name
+        if not safe_id.endswith(".json"):
+            safe_id = f"{safe_id}.json"
+        target_file = RESULTS_DIR / safe_id
+        if target_file.exists():
+            with open(target_file, "r", encoding="utf-8") as f:
+                return json.load(f)
+        raise FileNotFoundError(f"No result found for job_id '{job_id}'")
+
+    latest_job = get_latest_completed_job()
+    if latest_job and latest_job.get("result") is not None:
+        return latest_job["result"]
+
+    if RESULTS_DIR.exists():
+        json_files = sorted(
+            RESULTS_DIR.glob("*.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if json_files:
+            with open(json_files[0], "r", encoding="utf-8") as f:
+                return json.load(f)
+
     with open("scholarship_result.json", "r", encoding="utf-8") as f:
-        previous_result = json.load(f)
-        return previous_result
+        return json.load(f)
 
 
 if __name__ == "__main__":

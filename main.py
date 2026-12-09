@@ -1,11 +1,28 @@
-from fastapi import FastAPI
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from db import create_job, get_job, init_db, mark_stale_jobs_failed
 from helper_functions import previous_result
 from playwright_tools import start_researching
 
-app = FastAPI(title="Web Research Agent API")
+executor = ThreadPoolExecutor(max_workers=3)
+
+
+# Initializes SQLite job storage on startup and cleanly shuts down the worker pool on exit.
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    mark_stale_jobs_failed()
+    yield
+    executor.shutdown(wait=False)
+
+
+app = FastAPI(title="Web Research Agent API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -22,39 +39,38 @@ class ResearchRequest(BaseModel):
     fresh: bool = False
 
 
-@app.post("/research")
-def research_endpoint(payload: ResearchRequest):
-    try:
-        result = start_researching(
-            target_url=payload.url,
-            college_name=payload.college_name,
-            fresh=payload.fresh,
-        )
-        return result
-    except Exception as e:
-        print(f"{type(e).__name__}: {e!r}")
-        raise
+# Queues an asynchronous research job in SQLite and returns its job_id immediately.
+@app.post("/research", status_code=202)
+async def research_endpoint(payload: ResearchRequest):
+    job_id = str(uuid.uuid4())
+    job = create_job(
+        job_id=job_id,
+        target_url=payload.url,
+        college_name=payload.college_name,
+    )
+    executor.submit(
+        start_researching,
+        target_url=payload.url,
+        college_name=payload.college_name,
+        fresh=payload.fresh,
+        job_id=job_id,
+    )
+    return job
 
 
+# Polls SQLite for the status, progress, and final result of a queued/running research job.
 @app.get("/get_results")
-def get_research_result(
-    url: str | None = None,
-    college_name: str | None = None,
-    fresh: bool = False,
-):
-    try:
-        research_result = start_researching(
-            target_url=url,
-            college_name=college_name,
-            fresh=fresh,
-        )
-        return research_result
-    except Exception as e:
-        print(f"{type(e).__name__}: {e!r}")
-        raise
+async def get_research_result(job_id: str):
+    job = get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    return job
 
 
+# Returns a previously saved research result by job_id, or the most recent completed result if omitted.
 @app.get("/previous_results")
-def get_previous_result():
-    previous_result_json = previous_result()
-    return previous_result_json
+async def get_previous_result(job_id: str | None = None):
+    try:
+        return previous_result(job_id=job_id)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
