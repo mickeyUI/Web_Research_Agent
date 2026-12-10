@@ -23,7 +23,7 @@ def _get_connection(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
     return conn
 
 
-# Initializes the research_jobs table in SQLite if it does not already exist.
+# Initializes the research_jobs table in SQLite and migrates missing mode/entity_type columns.
 def init_db(db_path: Path | str = DB_PATH) -> None:
     with _DB_LOCK:
         with closing(_get_connection(db_path)) as conn, conn:
@@ -33,6 +33,8 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
                     job_id TEXT PRIMARY KEY,
                     target_url TEXT,
                     college_name TEXT,
+                    mode TEXT NOT NULL DEFAULT 'extract',
+                    entity_type TEXT NOT NULL DEFAULT 'auto',
                     status TEXT NOT NULL,
                     progress_json TEXT,
                     result_json TEXT,
@@ -42,32 +44,48 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
                 );
                 """
             )
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(research_jobs);").fetchall()
+            }
+            if "mode" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE research_jobs ADD COLUMN mode TEXT NOT NULL DEFAULT 'extract';"
+                )
+            if "entity_type" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE research_jobs ADD COLUMN entity_type TEXT NOT NULL DEFAULT 'auto';"
+                )
             conn.commit()
 
 
-# Inserts a new queued research job record into SQLite and returns its initial payload.
+# Inserts a new queued research or verification job record into SQLite and returns its initial payload.
 def create_job(
     job_id: str,
     target_url: str | None = None,
     college_name: str | None = None,
+    mode: str = "extract",
+    entity_type: str = "auto",
     db_path: Path | str = DB_PATH,
 ) -> dict:
     now = _utc_now()
-    progress = {"stage": "queued", "fields_found": 0}
+    progress = {"stage": "queued", "mode": mode, "entity_type": entity_type, "fields_found": 0}
     with _DB_LOCK:
         with closing(_get_connection(db_path)) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO research_jobs (
-                    job_id, target_url, college_name, status,
+                    job_id, target_url, college_name, mode, entity_type, status,
                     progress_json, result_json, error, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?);
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?);
                 """,
                 (
                     job_id,
                     target_url,
                     college_name,
+                    mode,
+                    entity_type,
                     "queued",
                     json.dumps(progress),
                     now,
@@ -78,6 +96,8 @@ def create_job(
     return {
         "job_id": job_id,
         "status": "queued",
+        "mode": mode,
+        "entity_type": entity_type,
         "target_url": target_url,
         "college_name": college_name,
         "progress": progress,
@@ -183,10 +203,13 @@ def fail_job(job_id: str, error: str, db_path: Path | str = DB_PATH) -> None:
 
 # Converts a SQLite row from research_jobs into a clean JSON-serializable dictionary.
 def _row_to_dict(row: sqlite3.Row) -> dict:
+    keys = row.keys()
     return {
         "job_id": row["job_id"],
         "target_url": row["target_url"],
         "college_name": row["college_name"],
+        "mode": row["mode"] if "mode" in keys else "extract",
+        "entity_type": row["entity_type"] if "entity_type" in keys else "auto",
         "status": row["status"],
         "progress": json.loads(row["progress_json"]) if row["progress_json"] else None,
         "result": json.loads(row["result_json"]) if row["result_json"] else None,

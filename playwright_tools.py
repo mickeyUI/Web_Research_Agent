@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 from commonapp_fallback import run_commonapp_fallback
 from db import complete_job, fail_job, update_job_progress, update_job_status
 from helper_functions import (
-    HUB_MISSIONS,
+    UNIVERSITY_HUBS,
     ResearchSession,
     ask_llm_for_relevant_controls,
     call_user,
@@ -39,6 +39,7 @@ from helper_functions import (
     short_path,
     target_manager,
     targets_unchecked,
+    verify_tools,
 )
 from helper_functions import (
     set_target_url as set_helper_target_url,
@@ -220,12 +221,14 @@ def runFunction(
     function_name,
     arguments,
     session=None,
+    page_text: str = "",
 ):
     functions = {
         "get_links": get_links,
         "openPage": openPage,
         "scanAndExtract": scanAndExtract,
         "save_note": save_note,
+        "save_verification": session.save_verification if session is not None else None,
         "save_results": save_results,
         "call_user": call_user,
         "clickButton": clickButton,
@@ -236,6 +239,10 @@ def runFunction(
         current_page = session.page if session is not None else globals().get("page")
         if function_name == "save_note":
             return save_note(page=current_page, session=session, **args)
+        elif function_name == "save_verification" and session is not None:
+            return session.save_verification(
+                page=current_page, page_text=page_text, **args
+            )
         elif function_name == "save_results":
             return save_results(session=session)
         elif function_name == "openPage":
@@ -272,7 +279,7 @@ def register(url, session=None):
 
 
 HUB_NAV_KEYWORDS = {
-    "admissions_hub": [
+    "university_admissions_hub": [
         "international",
         "deadline",
         "deadlines",
@@ -303,7 +310,7 @@ HUB_NAV_KEYWORDS = {
         "checklist",
         "criteria",
     ],
-    "financial_aid_hub": [
+    "university_financial_aid_hub": [
         "financial-aid",
         "tuition",
         "cost",
@@ -325,7 +332,7 @@ HUB_NAV_KEYWORDS = {
         "net-price",
         "funding",
     ],
-    "institutional_hub": [
+    "university_institutional_hub": [
         "about",
         "academics",
         "majors",
@@ -339,6 +346,42 @@ HUB_NAV_KEYWORDS = {
         "overview",
         "colleges",
         "schools",
+    ],
+    "scholarship_overview_hub": [
+        "eligibility",
+        "eligible",
+        "about",
+        "overview",
+        "criteria",
+        "requirements",
+        "who-can-apply",
+        "sponsor",
+        "fellowship",
+        "scholarship",
+    ],
+    "scholarship_funding_hub": [
+        "award",
+        "benefits",
+        "funding",
+        "value",
+        "stipend",
+        "tuition",
+        "coverage",
+        "financial",
+        "grant",
+        "support",
+    ],
+    "scholarship_application_hub": [
+        "apply",
+        "application",
+        "deadline",
+        "deadlines",
+        "dates",
+        "documents",
+        "faq",
+        "selection",
+        "process",
+        "how-to-apply",
     ],
 }
 
@@ -400,9 +443,9 @@ def get_links(session=None):
     total = els.count()
 
     active_hub_id = (
-        active_hub.get("hub_id", "admissions_hub")
+        active_hub.get("hub_id", "university_admissions_hub")
         if isinstance(active_hub, dict)
-        else "admissions_hub"
+        else "university_admissions_hub"
     )
 
     for i in range(total):
@@ -1031,10 +1074,48 @@ def scanAndExtract(session=None):
         else "  (all fields found)"
     )
 
-    extractor_user_prompt = f"""Inspect the following webpage and save all newly discovered scholarship information using `save_note`.
+    is_verify = session is not None and session.mode == "verify"
+    mode_label = "verifier_mode" if is_verify else "extractor_mode"
+    active_tools = verify_tools if is_verify else ext_tools
+    active_sys_prompt = (
+        VERIFIER_MODE_SYSTEM_PROMPT if is_verify else EXTRACTOR_MODE_SYSTEM_PROMPT
+    )
+
+    if is_verify:
+        existing_block = (
+            "\n".join(
+                f"  - {t['target']}: {json.dumps(session.existing_data.get(t['target']))}"
+                for t in _missing
+            )
+            or "  (all requested fields verified)"
+        )
+        mode_user_prompt = f"""Verify the following existing database fields against the webpage content below using `save_verification`.
+## Active Mission
+{f"Hub: {active_hub['title']} - {active_hub['discription']}" if active_hub else "General Verification"}
+
+## FIELDS TO VERIFY (current database values)
+{existing_block}
+
+Instructions:
+1. For each field above that is explicitly addressed on this webpage:
+   - If the webpage confirms the current database value is still accurate, call `save_verification(field=..., status='verified', confidence=..., supporting_text=...)`.
+   - If the webpage shows newer or different data, call `save_verification(field=..., status='needs_update', confidence=..., supporting_text=..., replacement_value=...)`.
+2. `supporting_text` MUST be an exact quote copied from the page content below.
+3. Only verify fields you find direct evidence for on this page. When finished, reply with 'done'.
+
+Page content:
+{text[:WEBPAGE_BODYTEXT_MAX]}
+"""
+    else:
+        prio_note = (
+            f"\nPriority fields requested by user: {', '.join(session.priority_fields)}\n"
+            if session is not None and session.priority_fields
+            else ""
+        )
+        mode_user_prompt = f"""Inspect the following webpage and save all newly discovered scholarship information using `save_note`.
 ## Active Research Mission
 {f"Hub: {active_hub['title']} ? {active_hub['discription']}" if active_hub else f"Field: {active_target.get('target', 'General')}" if isinstance(active_target, dict) else "General Admissions"}
-
+{prio_note}
 Prioritize finding reliable information for this mission, but do not limit extraction to it. Record any supported fields you discover.
 
 ## Instructions
@@ -1060,21 +1141,21 @@ Page content:
     while True:
         count += 1
         print(
-            f"----------------------cycle {count} (extractor)--------------------------------\n"
+            f"----------------------cycle {count} (SUDEVA: {mode_label})--------------------------------\n"
         )
         if count == 15:
-            print("interrupted at iteration limit (extractor) ---------")
+            print(f"interrupted at iteration limit ({mode_label}) ---------")
             break
         interaction = None
         for attempt in range(1, 4):  # up to 3 tries
             try:
-                print(f"extractor model computing .... (attempt {attempt}/3)")
+                print(f"{mode_label} model computing .... (attempt {attempt}/3)")
                 interaction = genai_client.interactions.create(
                     model="gemini-3.5-flash-lite",
-                    system_instruction=EXTRACTOR_SYSTEM_PROMPT,
-                    input=extractor_user_prompt,
+                    system_instruction=active_sys_prompt,
+                    input=mode_user_prompt,
                     previous_interaction_id=previous_id,
-                    tools=_to_gemini_tools(ext_tools),
+                    tools=_to_gemini_tools(active_tools),
                 )
                 break  # success, stop retrying
             except errors.ClientError as e:
@@ -1098,7 +1179,7 @@ Page content:
                     print("Connection error: all 3 attempts failed, safely exiting.")
                     break
             except Exception as e:
-                print(f"Unexpected extractor error: {e}")
+                print(f"Unexpected {mode_label} error: {e}")
                 if attempt < 2:
                     time.sleep(5)
                 break
@@ -1112,7 +1193,12 @@ Page content:
             if steps.type == "thought":
                 print(f"thought process: \n {steps.summary}")
             elif steps.type == "function_call":
-                result = runFunction(steps.name, steps.arguments, session=session)
+                result = runFunction(
+                    steps.name,
+                    steps.arguments,
+                    session=session,
+                    page_text=text[:WEBPAGE_BODYTEXT_MAX],
+                )
                 function_results.append(
                     {
                         "type": "function_result",
@@ -1129,9 +1215,9 @@ Page content:
                 )
         if not function_results:
             if text_response:
-                print(f"extractor response: \n{text_response}")
+                print(f"{mode_label} response: \n{text_response}")
             break
-        extractor_user_prompt = function_results
+        mode_user_prompt = function_results
         previous_id = interaction.id
 
     new_notes = active_notes[notes_before:]
@@ -1247,10 +1333,10 @@ def build_nav_user_prompt(active_target, visited, session=None):
     """Fallback legacy prompt builder."""
     if isinstance(active_target, dict) and "target_fields" in active_target:
         return build_nav_hub_prompt(active_target, visited, session=session)
-    return build_nav_hub_prompt(HUB_MISSIONS[0], visited, session=session)
+    return build_nav_hub_prompt(UNIVERSITY_HUBS[0], visited, session=session)
 
 
-EXTRACTOR_SYSTEM_PROMPT = f"""You are the information extraction agent for a scholarship research system.
+EXTRACTOR_MODE_SYSTEM_PROMPT = f"""You are running in SUDEVA Extractor Mode (information extraction agent for a scholarship and university research system).
 
 Your job is to inspect the current webpage and extract all useful, factual information about the scholarship. You have access to the `save_note`
 tool, which you must use to record newly discovered information.
@@ -1295,18 +1381,71 @@ Do not restrict extraction to the active navigation target. The target tells you
 After inspecting the page and recording all supported findings with `save_note`, reply with 'done'."""
 
 
-# Runs a full isolated research job for a target university URL using a request-scoped ResearchSession.
+VERIFIER_MODE_SYSTEM_PROMPT = f"""You are running in SUDEVA Verifier Mode (data verification agent for a scholarship and university research system).
+Your job is to verify existing database values against live webpage text using `save_verification`.
+Use these field definitions `{fields}` as the source of truth.
+Rules:
+1. Only call `save_verification` when the current page explicitly supports or contradicts a field.
+2. Always include an exact `supporting_text` quote copied directly from the webpage.
+3. Set `status` to 'verified' if the existing value is still accurate, or 'needs_update' if the webpage shows a newer/different value (and provide `replacement_value`).
+4. Set `confidence` (0-100) honestly based on how direct and unambiguous the evidence is.
+5. Reply with 'done' when finished."""
+
+
+# Classifies a target webpage as either 'university' or 'scholarship' using its title and landing text.
+def classify_entity_type(page, url: str) -> str:
+    try:
+        title = page.title() or ""
+        snippet = clean_text(page.inner_text("body") or "")[:1500]
+        active_client = groq_manager.get_client()
+        resp = active_client.chat.completions.create(
+            model="openai/gpt-oss-20b",
+            temperature=0.0,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Classify whether the given webpage represents a whole 'university' "
+                        "(an institution/college admissions & financial aid site) or a specific 'scholarship' "
+                        "(a standalone scholarship, fellowship, or grant program). "
+                        "Reply with ONLY one word: university or scholarship."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"URL: {url}\nTitle: {title}\nContent:\n{snippet}",
+                },
+            ],
+        )
+        ans = (resp.choices[0].message.content or "").strip().lower()
+        if "scholarship" in ans:
+            return "scholarship"
+        return "university"
+    except Exception as e:
+        print(f"[Entity Classifier] Fallback to 'university' due to error: {e}")
+        return "university"
+
+
+# Runs a full isolated research or verification job using a request-scoped ResearchSession.
 def start_researching(
     target_url: str = None,
     college_name: str = None,
     fresh: bool = False,
     job_id: str | None = None,
+    mode: str = "extract",
+    entity_type: str = "auto",
+    priority_fields: list[str] | None = None,
+    existing_data: dict | None = None,
 ):
     start = time.perf_counter()
     session = ResearchSession(
         start_url=target_url or START_URL,
         college_name=college_name,
         job_id=job_id,
+        mode=mode,
+        entity_type=entity_type,
+        priority_fields=priority_fields,
+        existing_data=existing_data,
     )
     if fresh or target_url:
         reset_research_session(clear_saved_file=fresh, session=session)
@@ -1317,7 +1456,7 @@ def start_researching(
     active_client = groq_manager.get_client()
     total_fields = len(session.target_manager)
 
-    # Helper to count found fields in this session for SQLite progress updates.
+    # Helper to count found/verified fields in this session for SQLite progress updates.
     def _fields_found_count() -> int:
         return sum(1 for t in session.target_manager if t["status"] == "found")
 
@@ -1330,7 +1469,11 @@ def start_researching(
                     job_id,
                     "running",
                     progress={
-                        "stage": "commonapp_preflight",
+                        "stage": "classifying"
+                        if session.entity_type == "auto"
+                        else "initializing",
+                        "mode": session.mode,
+                        "entity_type": session.entity_type,
                         "fields_found": _fields_found_count(),
                         "total_fields": total_fields,
                     },
@@ -1339,63 +1482,95 @@ def start_researching(
             browser = p.chromium.launch(headless=True)
             page = browser.new_page()
             session.page = page
+
+            # Auto-classify entity_type ('university' vs 'scholarship') on landing page if needed
+            if session.entity_type == "auto":
+                try:
+                    page.goto(
+                        session.start_url, timeout=60000, wait_until="domcontentloaded"
+                    )
+                    session.entity_type = classify_entity_type(page, session.start_url)
+                except Exception as e:
+                    print(
+                        f"[Entity Classifier] Landing load failed, defaulting to 'university': {e}"
+                    )
+                    session.entity_type = "university"
+            print(
+                f"[Session:{session.job_id[:8]}] Mode={session.mode} | Entity={session.entity_type} | Targets={total_fields}"
+            )
+
             # =====================================================================
-            # Phase 1: Common App Pre-flight Enrichment
-            # Query Common App explore catalog FIRST before launching the expensive crawl.
-            # Resolves 8-12 foundational fields in seconds, clearing them from target_manager.
+            # Phase 1: Common App Pre-flight Enrichment (universities in extract mode only)
             # =====================================================================
-            print("\n" + "=" * 65)
-            print("[CommonApp Pre-flight] Running Common App catalog search FIRST...")
-            print("=" * 65 + "\n")
-
-            if not college_name:
-                for note in session.notes:
-                    if note.get("field") == "organization" and note.get("value"):
-                        college_name = note["value"]
-                        break
-            if not college_name:
-                parts = (
-                    urlsplit(session.start_url)
-                    .netloc.lower()
-                    .removeprefix("www.")
-                    .split(".")
-                )
-                college_name = parts[0].replace("-", " ").title()
-
-            try:
-                run_commonapp_fallback(
-                    college_name, playwright_instance=p, session=session
-                )
-            except Exception as e:
+            if session.entity_type == "university" and session.mode == "extract":
+                if job_id:
+                    update_job_progress(
+                        job_id,
+                        {
+                            "stage": "commonapp_preflight",
+                            "mode": session.mode,
+                            "entity_type": session.entity_type,
+                            "fields_found": _fields_found_count(),
+                            "total_fields": total_fields,
+                        },
+                    )
+                print("\n" + "=" * 65)
                 print(
-                    f"[CommonApp Pre-flight] Error during initial Common App check: {e}"
+                    "[CommonApp Pre-flight] Running Common App catalog search FIRST..."
                 )
+                print("=" * 65 + "\n")
 
-            # Refresh next target after Common App pre-flight
-            nxt = next_target_field(session=session)
-            if nxt:
-                session.target_field = nxt
-                print(
-                    f"[CommonApp Pre-flight] Remaining navigation target: '{session.target_field['target']}'"
-                )
+                if not college_name:
+                    for note in session.notes:
+                        if note.get("field") == "organization" and note.get("value"):
+                            college_name = note["value"]
+                            break
+                if not college_name:
+                    parts = (
+                        urlsplit(session.start_url)
+                        .netloc.lower()
+                        .removeprefix("www.")
+                        .split(".")
+                    )
+                    college_name = parts[0].replace("-", " ").title()
+
+                try:
+                    run_commonapp_fallback(
+                        college_name, playwright_instance=p, session=session
+                    )
+                except Exception as e:
+                    print(
+                        f"[CommonApp Pre-flight] Error during initial Common App check: {e}"
+                    )
+
+                # Refresh next target after Common App pre-flight
+                nxt = next_target_field(session=session)
+                if nxt:
+                    session.target_field = nxt
+                    print(
+                        f"[CommonApp Pre-flight] Remaining navigation target: '{session.target_field['target']}'"
+                    )
+                else:
+                    print(
+                        "[CommonApp Pre-flight] All targets satisfied from Common App pre-flight!"
+                    )
             else:
                 print(
-                    "[CommonApp Pre-flight] All targets satisfied from Common App pre-flight!"
+                    f"[CommonApp Pre-flight] Skipped (mode={session.mode}, entity_type={session.entity_type})."
                 )
 
             # =====================================================================
             # Phase 2: Autonomous Hub Missions Navigation
-            # Replaces 27 individual searches with 3 structured Hub Missions.
-            # Eliminates repeated homepage resets and prevents 20-cycle dead ends.
             # =====================================================================
+            active_hubs = session.get_active_hubs()
             print(
-                f"\n[Hub Navigator] Beginning structured Hub-based crawl across {len(HUB_MISSIONS)} missions."
+                f"\n[Hub Navigator] Beginning structured Hub-based crawl across {len(active_hubs)} mission(s)."
             )
 
             model_result = None
             finish_requested = False
 
-            for hub_idx, hub in enumerate(HUB_MISSIONS, 1):
+            for hub_idx, hub in enumerate(active_hubs, 1):
                 session.current_hub = hub
                 if targets_unchecked(session=session) == 0:
                     print(
@@ -1425,7 +1600,7 @@ def start_researching(
                             "stage": hub["hub_id"],
                             "hub_title": hub["title"],
                             "hub_index": hub_idx,
-                            "total_hubs": len(HUB_MISSIONS),
+                            "total_hubs": len(active_hubs),
                             "fields_found": _fields_found_count(),
                             "total_fields": total_fields,
                         },
@@ -1625,9 +1800,13 @@ def start_researching(
                             }
                         )
 
-            # Fallback: If missing fields remain after primary site crawl, enrich via Common App
+            # Fallback: If missing fields remain after primary site crawl (universities in extract mode only), enrich via Common App
             missing_fields = get_missing_fields(session=session)  # marked
-            if missing_fields:
+            if (
+                missing_fields
+                and session.entity_type == "university"
+                and session.mode == "extract"
+            ):
                 print(f"\n{'=' * 65}")
                 print(
                     f"[Fallback] Primary site crawl completed, but {len(missing_fields)} field(s) are still missing:"
@@ -1681,9 +1860,13 @@ def start_researching(
                 total_token_used,
                 session_notes=session.notes,
             )
-            # Assemble result from this session's saved notes into its isolated output file.
-            print("Assembling result from saved notes.")
-            final_result = session.save_results()
+            # Assemble result from this session's notes or verifications into its isolated output file.
+            if session.mode == "verify":
+                print("Assembling verification result.")
+                final_result = session.save_verification_results()
+            else:
+                print("Assembling result from saved notes.")
+                final_result = session.save_results()
             print(
                 f"Final extracted data:\n{json.dumps(final_result, indent=2, ensure_ascii=False)}"
             )

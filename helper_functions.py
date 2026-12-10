@@ -465,9 +465,9 @@ fields = [
 ]
 
 
-HUB_MISSIONS = [
+UNIVERSITY_HUBS = [
     {
-        "hub_id": "admissions_hub",
+        "hub_id": "university_admissions_hub",
         "title": "Admissions, Requirements & Deadlines Hub",
         "discription": (
             "Navigate to and explore the Admissions, How to Apply, International Applicants, Requirements, "
@@ -494,7 +494,7 @@ HUB_MISSIONS = [
         "max_cycles": 25,
     },
     {
-        "hub_id": "financial_aid_hub",
+        "hub_id": "university_financial_aid_hub",
         "title": "Tuition, Financial Aid & Scholarships Hub",
         "discription": (
             "Navigate to and explore the Financial Aid, Tuition & Fees, Costs, Affordability, and Scholarships pages "
@@ -512,7 +512,7 @@ HUB_MISSIONS = [
         "max_cycles": 15,
     },
     {
-        "hub_id": "institutional_hub",
+        "hub_id": "university_institutional_hub",
         "title": "Academics, Overview & Campus Locations Hub",
         "discription": (
             "Navigate to and explore the About, Academics, Degree Programs/Majors, Campus Locations, and Profile pages. "
@@ -530,6 +530,71 @@ HUB_MISSIONS = [
             "university_type",
         ],
         "max_cycles": 10,
+    },
+]
+
+SCHOLARSHIP_HUBS = [
+    {
+        "hub_id": "scholarship_overview_hub",
+        "title": "Scholarship Overview, Sponsor & Eligibility Hub",
+        "discription": (
+            "Navigate to and explore the Scholarship Overview, About, and Eligibility pages. "
+            "Find: sponsoring organization, eligible countries/nationalities, degree levels covered, "
+            "eligible academic fields/majors, minimum GPA, age limits, and host country."
+        ),
+        "target_fields": [
+            "organization",
+            "eligible_countries",
+            "education_levels",
+            "fields",
+            "minimum_gpa",
+            "max_age",
+            "country_located",
+            "notable_accolades",
+        ],
+        "max_cycles": 12,
+    },
+    {
+        "hub_id": "scholarship_funding_hub",
+        "title": "Scholarship Award, Coverage & Financial Benefits Hub",
+        "discription": (
+            "Navigate to and explore the Award Benefits, Funding, Value, and Financial Support pages. "
+            "Find: funding type (full vs partial, grant vs stipend), annual tuition coverage amount, "
+            "financial need policy, and tuition waiver thresholds."
+        ),
+        "target_fields": [
+            "funding_type",
+            "annual_tuition_coverage_cost",
+            "financial_aid_policy",
+            "tuition_waiver_threshold",
+            "need_blind",
+        ],
+        "max_cycles": 10,
+    },
+    {
+        "hub_id": "scholarship_application_hub",
+        "title": "Scholarship Application, Deadlines & Requirements Hub",
+        "discription": (
+            "Navigate to and explore the How to Apply, Deadlines, Selection Criteria, and FAQ pages. "
+            "Find: application deadlines, application URL, application process, required documents, "
+            "essays, recommendation letters, application fee, and English proficiency or test requirements."
+        ),
+        "target_fields": [
+            "deadline",
+            "application_url",
+            "application_process",
+            "required_documents",
+            "essays_required",
+            "number_of_recommendation_letters_required",
+            "recommendation_letter_types",
+            "application_fee",
+            "accepted_application_platform",
+            "english_proficiency_required",
+            "accepted_english_proficiency_tests",
+            "sat_required",
+            "minimum_standardized_test_scores",
+        ],
+        "max_cycles": 15,
     },
 ]
 
@@ -554,12 +619,16 @@ def is_hub_completed(hub: dict, session=None) -> bool:
 class ResearchSession:
     """Encapsulates all per-request mutable state so concurrent FastAPI requests stay isolated."""
 
-    # Initializes an isolated research session with fresh target state, link registries, and output path.
+    # Initializes an isolated research session with mode, entity type, priority fields, and registries.
     def __init__(
         self,
         start_url: str = START_URL,
         college_name: str | None = None,
         job_id: str | None = None,
+        mode: str = "extract",
+        entity_type: str = "auto",
+        priority_fields: list[str] | None = None,
+        existing_data: dict | None = None,
     ):
         self.job_id = job_id or str(uuid.uuid4())
         self.start_url = start_url or START_URL
@@ -567,9 +636,36 @@ class ResearchSession:
             urlsplit(self.start_url).netloc.lower().removeprefix("www.")
         )
         self.college_name = college_name
+        self.mode = mode if mode in ("extract", "verify") else "extract"
+        self.entity_type = (
+            entity_type if entity_type in ("auto", "university", "scholarship") else "auto"
+        )
+        self.existing_data = existing_data if isinstance(existing_data, dict) else {}
+
+        all_targets = copy.deepcopy(target_manager)
+        valid_targets = set(NOTE_FIELDS) | {t["target"] for t in all_targets}
+
+        # Determine scoped target fields: priority_fields > existing_data keys (in verify mode) > all fields.
+        scoped_fields = None
+        if priority_fields:
+            valid = [f for f in priority_fields if f in valid_targets]
+            if valid:
+                scoped_fields = valid
+        elif self.mode == "verify" and self.existing_data:
+            valid = [f for f in self.existing_data.keys() if f in valid_targets]
+            if valid:
+                scoped_fields = valid
+
+        self.priority_fields = scoped_fields or []
+        if scoped_fields:
+            scoped_set = set(scoped_fields)
+            self.target_manager = [t for t in all_targets if t["target"] in scoped_set]
+        else:
+            self.target_manager = all_targets
+
         self.page = None
         self.notes = []
-        self.target_manager = copy.deepcopy(target_manager)
+        self.verifications = {}
         self.target_field = self.next_target_field()
         self.current_hub = None
         self.visited_links = []
@@ -581,6 +677,27 @@ class ResearchSession:
         self.link_list_info = {}
         RESULTS_DIR.mkdir(parents=True, exist_ok=True)
         self.output_path = str(RESULTS_DIR / f"{self.job_id}.json")
+
+    # Selects and orders hubs based on entity_type and prioritized missing fields.
+    def get_active_hubs(self) -> list[dict]:
+        base_hubs = (
+            SCHOLARSHIP_HUBS
+            if self.entity_type == "scholarship"
+            else UNIVERSITY_HUBS
+        )
+        active_targets = {t["target"] for t in self.target_manager}
+        relevant = [
+            h
+            for h in base_hubs
+            if any(f in active_targets for f in h["target_fields"])
+        ]
+        if self.priority_fields:
+            prio_set = set(self.priority_fields)
+            relevant.sort(
+                key=lambda h: sum(1 for f in h["target_fields"] if f in prio_set),
+                reverse=True,
+            )
+        return relevant
 
     # Updates the session's starting URL and recalculates its base domain.
     def set_target_url(self, url: str):
@@ -640,6 +757,95 @@ class ResearchSession:
     def save_results(self):
         return save_results(session=self)
 
+    # Records a verification verdict for a single field, grounding confidence against the scraped page text.
+    def save_verification(
+        self,
+        field: str,
+        status: str,
+        confidence: int,
+        supporting_text: str,
+        replacement_value: str | None = None,
+        page=None,
+        page_text: str = "",
+    ) -> str:
+        if field not in NOTE_FIELDS:
+            return f"error: unknown field '{field}'."
+        norm_status = "needs_update" if status == "needs_update" else "verified"
+        conf = max(0, min(100, int(confidence)))
+        quote = (supporting_text or "").strip()
+
+        # Ground confidence: if quote is provided and page_text is available, verify substring presence.
+        if page_text and quote:
+            norm_page = re.sub(r"\s+", " ", page_text).lower()
+            norm_quote = re.sub(r"\s+", " ", quote).lower()
+            if len(norm_quote) >= 12 and norm_quote[:40] not in norm_page:
+                conf = min(conf, 55)
+
+        active_page = page if page is not None else self.page
+        source_url = (
+            active_page.url
+            if active_page is not None and hasattr(active_page, "url")
+            else "unknown"
+        )
+        entry = {
+            "field": field,
+            "status": norm_status,
+            "current_value": self.existing_data.get(field),
+            "confidence": conf,
+            "supporting_text": quote,
+            "source_url": source_url,
+        }
+        if norm_status == "needs_update":
+            entry["replacement_value"] = replacement_value
+
+        existing_entry = self.verifications.get(field)
+        if existing_entry is None or conf >= existing_entry.get("confidence", 0):
+            self.verifications[field] = entry
+
+        for t in self.target_manager:
+            if t["target"] == field:
+                t["status"] = "found"
+
+        print(f"\n saved verification: {entry} \n")
+        return f"verified '{field}' ({norm_status}, {conf}%)"
+
+    # Groups all field verifications into verified, updates, and unverified sections and saves to disk.
+    def save_verification_results(self) -> dict:
+        verified = []
+        updates = []
+        unverified = []
+
+        for t in self.target_manager:
+            fname = t["target"]
+            entry = self.verifications.get(fname)
+            if not entry:
+                unverified.append(
+                    {
+                        "field": fname,
+                        "current_value": self.existing_data.get(fname),
+                        "confidence": 0,
+                        "supporting_text": "",
+                        "source_url": None,
+                    }
+                )
+            elif entry["status"] == "needs_update":
+                updates.append(entry)
+            else:
+                verified.append(entry)
+
+        result = {
+            "job_id": self.job_id,
+            "mode": "verify",
+            "entity_type": self.entity_type,
+            "verified": verified,
+            "updates": updates,
+            "unverified": unverified,
+        }
+        with open(self.output_path, "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=2, ensure_ascii=False)
+        print(f"Verification result saved to {self.output_path}")
+        return result
+
 
 notes = []  # legacy fallback only when no ResearchSession is passed
 target_field = None
@@ -668,6 +874,44 @@ ext_tools: list = [
                     # },
                 },
                 "required": ["field", "value"],
+            },
+        },
+    },
+]
+
+verify_tools: list = [
+    {
+        "type": "function",
+        "function": {
+            "name": "save_verification",
+            "description": "Record verification result for a field by comparing existing database value against the current webpage.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "field": {
+                        "type": "string",
+                        "enum": NOTE_FIELDS,
+                        "description": "the field name being verified",
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["verified", "needs_update"],
+                        "description": "'verified' if the existing value matches the webpage; 'needs_update' if the webpage shows newer/changed data",
+                    },
+                    "confidence": {
+                        "type": "integer",
+                        "description": "confidence percentage from 0 to 100 based on clarity of evidence on the page",
+                    },
+                    "supporting_text": {
+                        "type": "string",
+                        "description": "exact supporting quote from the webpage text",
+                    },
+                    "replacement_value": {
+                        "type": "string",
+                        "description": "the updated value from the webpage (required when status is 'needs_update')",
+                    },
+                },
+                "required": ["field", "status", "confidence", "supporting_text"],
             },
         },
     },
@@ -1211,6 +1455,8 @@ def save_results(session=None):
 
     if session is not None:
         result["job_id"] = session.job_id
+        result["mode"] = session.mode
+        result["entity_type"] = session.entity_type
         output_path = session.output_path
         with open(output_path, "w", encoding="utf-8") as f:
             json.dump(result, f, indent=2, ensure_ascii=False)
