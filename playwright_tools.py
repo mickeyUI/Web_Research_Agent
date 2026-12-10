@@ -22,9 +22,12 @@ from helper_functions import (
     clean_url,
     ext_tools,
     fields,
+    get_ext_tools,
+    get_field_definitions,
     get_hub_missing_fields,
     get_missing_fields,
     get_notes_summary,
+    get_verify_tools,
     groq_manager,
     is_hub_completed,
     is_junk,
@@ -1075,10 +1078,16 @@ def scanAndExtract(session=None):
     )
 
     is_verify = session is not None and session.mode == "verify"
+    entity_type = session.entity_type if session is not None else "university"
     mode_label = "verifier_mode" if is_verify else "extractor_mode"
-    active_tools = verify_tools if is_verify else ext_tools
+    active_tools = (
+        get_verify_tools(entity_type) if is_verify else get_ext_tools(entity_type)
+    )
+    active_field_defs = json.dumps(get_field_definitions(entity_type))
     active_sys_prompt = (
-        VERIFIER_MODE_SYSTEM_PROMPT if is_verify else EXTRACTOR_MODE_SYSTEM_PROMPT
+        VERIFIER_MODE_SYSTEM_PROMPT.replace("{field_defs}", active_field_defs)
+        if is_verify
+        else EXTRACTOR_MODE_SYSTEM_PROMPT.replace("{field_defs}", active_field_defs)
     )
 
     if is_verify:
@@ -1336,14 +1345,14 @@ def build_nav_user_prompt(active_target, visited, session=None):
     return build_nav_hub_prompt(UNIVERSITY_HUBS[0], visited, session=session)
 
 
-EXTRACTOR_MODE_SYSTEM_PROMPT = f"""You are running in SUDEVA Extractor Mode (information extraction agent for a scholarship and university research system).
+EXTRACTOR_MODE_SYSTEM_PROMPT = """You are running in SUDEVA Extractor Mode (information extraction agent for a scholarship and university research system).
 
-Your job is to inspect the current webpage and extract all useful, factual information about the scholarship. You have access to the `save_note`
+Your job is to inspect the current webpage and extract all useful, factual information. You have access to the `save_note`
 tool, which you must use to record newly discovered information.
 
 Core responsibilities:
 1. Extract all relevant fields:
-Use these fields `{fields}` definitions as the source of truth for which fields can be recorded.
+Use these fields `{field_defs}` definitions as the source of truth for which fields can be recorded.
 Do not restrict extraction to the active navigation target. The target tells you what information is especially important, but you must record other useful discoveries too.
 
 2. Record facts using save_note:
@@ -1381,9 +1390,9 @@ Do not restrict extraction to the active navigation target. The target tells you
 After inspecting the page and recording all supported findings with `save_note`, reply with 'done'."""
 
 
-VERIFIER_MODE_SYSTEM_PROMPT = f"""You are running in SUDEVA Verifier Mode (data verification agent for a scholarship and university research system).
+VERIFIER_MODE_SYSTEM_PROMPT = """You are running in SUDEVA Verifier Mode (data verification agent for a scholarship and university research system).
 Your job is to verify existing database values against live webpage text using `save_verification`.
-Use these field definitions `{fields}` as the source of truth.
+Use these field definitions `{field_defs}` as the source of truth.
 Rules:
 1. Only call `save_verification` when the current page explicitly supports or contradicts a field.
 2. Always include an exact `supporting_text` quote copied directly from the webpage.
@@ -1489,12 +1498,14 @@ def start_researching(
                     page.goto(
                         session.start_url, timeout=60000, wait_until="domcontentloaded"
                     )
-                    session.entity_type = classify_entity_type(page, session.start_url)
+                    detected_type = classify_entity_type(page, session.start_url)
                 except Exception as e:
                     print(
                         f"[Entity Classifier] Landing load failed, defaulting to 'university': {e}"
                     )
-                    session.entity_type = "university"
+                    detected_type = "university"
+                session.set_entity_type(detected_type)
+                total_fields = len(session.target_manager)
             print(
                 f"[Session:{session.job_id[:8]}] Mode={session.mode} | Entity={session.entity_type} | Targets={total_fields}"
             )

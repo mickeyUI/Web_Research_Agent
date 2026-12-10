@@ -185,6 +185,54 @@ def complete_job(
             conn.commit()
 
 
+# Inserts or updates a completed job result in SQLite so direct/CLI runs persist without JSON files.
+def save_job_result(
+    job_id: str,
+    result: dict,
+    mode: str = "extract",
+    entity_type: str = "auto",
+    target_url: str | None = None,
+    college_name: str | None = None,
+    progress: dict | None = None,
+    db_path: Path | str = DB_PATH,
+) -> None:
+    init_db(db_path=db_path)
+    now = _utc_now()
+    prog_str = json.dumps(progress) if progress is not None else None
+    res_str = json.dumps(result, ensure_ascii=False)
+    with _DB_LOCK:
+        with closing(_get_connection(db_path)) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO research_jobs (
+                    job_id, target_url, college_name, mode, entity_type, status,
+                    progress_json, result_json, error, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, 'completed', ?, ?, NULL, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    mode = excluded.mode,
+                    entity_type = excluded.entity_type,
+                    status = 'completed',
+                    progress_json = COALESCE(excluded.progress_json, research_jobs.progress_json),
+                    result_json = excluded.result_json,
+                    error = NULL,
+                    updated_at = excluded.updated_at;
+                """,
+                (
+                    job_id,
+                    target_url,
+                    college_name,
+                    mode,
+                    entity_type,
+                    prog_str,
+                    res_str,
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+
+
 # Marks a research job as failed and records the error message in SQLite.
 def fail_job(job_id: str, error: str, db_path: Path | str = DB_PATH) -> None:
     now = _utc_now()

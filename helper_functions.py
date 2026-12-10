@@ -5,7 +5,6 @@ import re
 import threading
 import uuid
 from datetime import datetime
-from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
@@ -15,7 +14,6 @@ from groq import Groq
 load_dotenv()
 
 START_URL = "https://www.gatech.edu/"
-RESULTS_DIR = Path("results")
 FILE_WRITE_LOCK = threading.Lock()
 
 
@@ -77,7 +75,7 @@ client = groq_manager.get_client()
 gemini_client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 
 
-NOTE_FIELDS = [
+UNIVERSITY_NOTE_FIELDS = [
     "organization",
     "eligible_countries",
     "notable_accolades",
@@ -85,12 +83,14 @@ NOTE_FIELDS = [
     "fields",
     "minimum_gpa",
     "max_age",
+    "age_restrictions",
     "deadline",
     "required_documents",
     "application_url",
     "application_process",
     "essays_required",
     "number_of_recommendation_letters_required",
+    "recommendation_letter_types",
     "financial_aid_policy",
     "tuition_waiver_threshold",
     "accepted_application_platform",
@@ -100,13 +100,18 @@ NOTE_FIELDS = [
     "university_type",
     "minimum_standardized_test_scores",
     "school_year_starting_date",
+    "funding_type",
+    "annual_tuition_coverage_cost",
+    "program_delivery_mode",
     "need_blind",
     "sat_required",
     "english_proficiency_required",
     "accepted_english_proficiency_tests",
 ]
 
-target_manager = [
+NOTE_FIELDS = UNIVERSITY_NOTE_FIELDS  # legacy alias
+
+UNIVERSITY_TARGET_FIELDS = [
     {
         "target": "organization",
         "discription": (
@@ -296,6 +301,88 @@ target_manager = [
         ),
         "status": "unknown",
     },
+    {
+        "target": "age_restrictions",
+        "discription": (
+            "Any minimum or maximum age rules or exceptions for international applicants."
+        ),
+        "status": "unknown",
+    },
+    {
+        "target": "program_delivery_mode",
+        "discription": (
+            "Whether degree programs are delivered in-person on campus, hybrid, or online (and visa implications)."
+        ),
+        "status": "unknown",
+    },
+]
+
+target_manager = UNIVERSITY_TARGET_FIELDS  # legacy alias
+
+SCHOLARSHIP_TARGET_FIELDS = [
+    {"target": "name", "discription": "Official name/title of the scholarship or fellowship.", "status": "unknown"},
+    {"target": "description", "discription": "Concise summary of what the scholarship offers and who it is for.", "status": "unknown"},
+    {"target": "overview", "discription": "Detailed overview/background of the scholarship program and goals.", "status": "unknown"},
+    {"target": "provider_name", "discription": "Organization, foundation, government, or university sponsoring the scholarship.", "status": "unknown"},
+    {"target": "provider_type", "discription": "Category of sponsor (e.g. government, university, foundation, corporate, NGO).", "status": "unknown"},
+    {"target": "provider_country", "discription": "Country where the scholarship provider/sponsor is based.", "status": "unknown"},
+    {"target": "provider_website", "discription": "Official website URL of the scholarship provider.", "status": "unknown"},
+    {"target": "scholarship_types", "discription": "Types of scholarship (e.g. merit-based, need-based, research, athletic, country-specific).", "status": "unknown"},
+    {"target": "study_levels", "discription": "Eligible degree levels (e.g. undergraduate, master's, PhD, postdoc).", "status": "unknown"},
+    {"target": "study_modes", "discription": "Eligible study modes (e.g. full-time, part-time, on-campus, online).", "status": "unknown"},
+    {"target": "fields_of_study", "discription": "Eligible academic fields, majors, or disciplines.", "status": "unknown"},
+    {"target": "eligible_countries", "discription": "Countries/nationalities eligible to apply.", "status": "unknown"},
+    {"target": "excluded_countries", "discription": "Countries/nationalities explicitly excluded from applying.", "status": "unknown"},
+    {"target": "nationality_restrictions", "discription": "Any specific citizenship, residency, or nationality restrictions.", "status": "unknown"},
+    {"target": "international_students_eligible", "discription": "Boolean: true if international students are eligible, false otherwise.", "status": "unknown"},
+    {"target": "destination_countries", "discription": "Host country or countries where the award can be used for study.", "status": "unknown"},
+    {"target": "minimum_gpa", "discription": "Minimum numeric GPA required (e.g. 3.5).", "status": "unknown"},
+    {"target": "gpa_scale", "discription": "GPA scale used for minimum_gpa (e.g. 4.0, 5.0, 100).", "status": "unknown"},
+    {"target": "minimum_age", "discription": "Minimum age in years (integer).", "status": "unknown"},
+    {"target": "maximum_age", "discription": "Maximum age in years (integer).", "status": "unknown"},
+    {"target": "academic_requirements", "discription": "Academic prerequisites (prior degree, class rank, transcripts, research proposal).", "status": "unknown"},
+    {"target": "language_requirements", "discription": "Language proficiency requirements (TOEFL, IELTS, or host language).", "status": "unknown"},
+    {"target": "work_experience_required", "discription": "Boolean: true if prior work experience is required, false otherwise.", "status": "unknown"},
+    {"target": "other_requirements", "discription": "Any other eligibility requirements (leadership, community service, return-home obligation).", "status": "unknown"},
+    {"target": "funding_type", "discription": "Funding category (e.g. full funding, partial funding, tuition waiver, stipend).", "status": "unknown"},
+    {"target": "tuition_coverage", "discription": "Description of how tuition fees are covered.", "status": "unknown"},
+    {"target": "tuition_percentage", "discription": "Numeric percentage of tuition covered (e.g. 100, 50).", "status": "unknown"},
+    {"target": "living_allowance_amount", "discription": "Numeric stipend/living allowance amount.", "status": "unknown"},
+    {"target": "living_allowance_currency", "discription": "Currency code for living allowance (e.g. USD, EUR, GBP).", "status": "unknown"},
+    {"target": "living_allowance_frequency", "discription": "Frequency of living allowance (e.g. monthly, annually, one-time).", "status": "unknown"},
+    {"target": "accommodation_covered", "discription": "Boolean: true if housing/accommodation is covered.", "status": "unknown"},
+    {"target": "health_insurance_covered", "discription": "Boolean: true if health insurance is covered.", "status": "unknown"},
+    {"target": "travel_allowance_covered", "discription": "Boolean: true if airfare/travel allowance is covered.", "status": "unknown"},
+    {"target": "visa_costs_covered", "discription": "Boolean: true if visa fees are covered.", "status": "unknown"},
+    {"target": "other_benefits", "discription": "Additional benefits (book allowance, conference travel, mentorship, settling-in allowance).", "status": "unknown"},
+    {"target": "application_url", "discription": "Direct URL to the scholarship application portal or form.", "status": "unknown"},
+    {"target": "application_method", "discription": "How to apply (e.g. online portal, email, university nomination, embassy).", "status": "unknown"},
+    {"target": "application_fee", "discription": "Numeric application fee amount (0 if free).", "status": "unknown"},
+    {"target": "application_fee_currency", "discription": "Currency code for application_fee (e.g. USD, EUR).", "status": "unknown"},
+    {"target": "requires_university_admission", "discription": "Boolean: true if applicant must also apply/be admitted to a host university.", "status": "unknown"},
+    {"target": "separate_scholarship_application", "discription": "Boolean: true if a separate scholarship application is required.", "status": "unknown"},
+    {"target": "required_documents", "discription": "Required application documents (CV, transcripts, recommendation letters, essays, passport).", "status": "unknown"},
+    {"target": "selection_process", "discription": "Stages of the selection process (e.g. document screening, interview, panel review).", "status": "unknown"},
+    {"target": "application_open_date", "discription": "Date applications open in YYYY-MM-DD format.", "status": "unknown"},
+    {"target": "application_deadline", "discription": "Primary application deadline in YYYY-MM-DD format.", "status": "unknown"},
+    {"target": "deadline_type", "discription": "Type of deadline (e.g. fixed, rolling, annual, round 1).", "status": "unknown"},
+    {"target": "deadline_timezone", "discription": "Timezone for the deadline (e.g. UTC, EST, CET).", "status": "unknown"},
+    {"target": "number_of_awards", "discription": "Integer number of scholarships awarded per cycle.", "status": "unknown"},
+    {"target": "duration_years", "discription": "Numeric duration of the scholarship in years.", "status": "unknown"},
+    {"target": "renewable", "discription": "Boolean: true if the scholarship is renewable across years.", "status": "unknown"},
+    {"target": "renewal_conditions", "discription": "Conditions required to renew the scholarship (e.g. maintain minimum GPA).", "status": "unknown"},
+    {"target": "intake_year", "discription": "Target academic intake year (integer, e.g. 2026).", "status": "unknown"},
+    {"target": "intake_period", "discription": "Intake semester/term (e.g. Fall, Spring, September).", "status": "unknown"},
+    {"target": "host_universities", "discription": "List of eligible host universities if restricted to specific institutions.", "status": "unknown"},
+    {"target": "degree_required_before_application", "discription": "Boolean: true if prior degree must already be completed before applying.", "status": "unknown"},
+    {"target": "additional_info", "discription": "Any important caveats, notes, or edge-case conditions.", "status": "unknown"},
+]
+
+SCHOLARSHIP_NOTE_FIELDS = [t["target"] for t in SCHOLARSHIP_TARGET_FIELDS]
+
+SCHOLARSHIP_FIELDS = [
+    {"field": t["target"], "discription": t["discription"]}
+    for t in SCHOLARSHIP_TARGET_FIELDS
 ]
 
 
@@ -539,60 +626,92 @@ SCHOLARSHIP_HUBS = [
         "title": "Scholarship Overview, Sponsor & Eligibility Hub",
         "discription": (
             "Navigate to and explore the Scholarship Overview, About, and Eligibility pages. "
-            "Find: sponsoring organization, eligible countries/nationalities, degree levels covered, "
-            "eligible academic fields/majors, minimum GPA, age limits, and host country."
+            "Find: scholarship name, description, overview, provider details, scholarship types, "
+            "study levels/modes, eligible/excluded countries, destination countries, GPA, age limits, "
+            "academic/language/work requirements, and host universities."
         ),
         "target_fields": [
-            "organization",
+            "name",
+            "description",
+            "overview",
+            "provider_name",
+            "provider_type",
+            "provider_country",
+            "provider_website",
+            "scholarship_types",
+            "study_levels",
+            "study_modes",
+            "fields_of_study",
             "eligible_countries",
-            "education_levels",
-            "fields",
+            "excluded_countries",
+            "nationality_restrictions",
+            "international_students_eligible",
+            "destination_countries",
             "minimum_gpa",
-            "max_age",
-            "country_located",
-            "notable_accolades",
+            "gpa_scale",
+            "minimum_age",
+            "maximum_age",
+            "academic_requirements",
+            "language_requirements",
+            "work_experience_required",
+            "degree_required_before_application",
+            "other_requirements",
+            "host_universities",
         ],
-        "max_cycles": 12,
+        "max_cycles": 14,
     },
     {
         "hub_id": "scholarship_funding_hub",
         "title": "Scholarship Award, Coverage & Financial Benefits Hub",
         "discription": (
             "Navigate to and explore the Award Benefits, Funding, Value, and Financial Support pages. "
-            "Find: funding type (full vs partial, grant vs stipend), annual tuition coverage amount, "
-            "financial need policy, and tuition waiver thresholds."
+            "Find: funding type, tuition coverage & percentage, living allowance amount/currency/frequency, "
+            "whether accommodation, health insurance, travel, or visa costs are covered, and other benefits."
         ),
         "target_fields": [
             "funding_type",
-            "annual_tuition_coverage_cost",
-            "financial_aid_policy",
-            "tuition_waiver_threshold",
-            "need_blind",
+            "tuition_coverage",
+            "tuition_percentage",
+            "living_allowance_amount",
+            "living_allowance_currency",
+            "living_allowance_frequency",
+            "accommodation_covered",
+            "health_insurance_covered",
+            "travel_allowance_covered",
+            "visa_costs_covered",
+            "other_benefits",
         ],
         "max_cycles": 10,
     },
     {
         "hub_id": "scholarship_application_hub",
-        "title": "Scholarship Application, Deadlines & Requirements Hub",
+        "title": "Scholarship Application, Deadlines & Duration Hub",
         "discription": (
             "Navigate to and explore the How to Apply, Deadlines, Selection Criteria, and FAQ pages. "
-            "Find: application deadlines, application URL, application process, required documents, "
-            "essays, recommendation letters, application fee, and English proficiency or test requirements."
+            "Find: application URL, method, fee & currency, whether university admission or a separate application is required, "
+            "required documents, selection process, open/deadline dates, deadline type/timezone, "
+            "number of awards, duration, renewability, intake year/period, and additional info."
         ),
         "target_fields": [
-            "deadline",
             "application_url",
-            "application_process",
-            "required_documents",
-            "essays_required",
-            "number_of_recommendation_letters_required",
-            "recommendation_letter_types",
+            "application_method",
             "application_fee",
-            "accepted_application_platform",
-            "english_proficiency_required",
-            "accepted_english_proficiency_tests",
-            "sat_required",
-            "minimum_standardized_test_scores",
+            "application_fee_currency",
+            "requires_university_admission",
+            "separate_scholarship_application",
+            "required_documents",
+            "selection_process",
+            "application_open_date",
+            "application_deadline",
+            "deadline_type",
+            "deadline_timezone",
+            "number_of_awards",
+            "duration_years",
+            "renewable",
+            "renewal_conditions",
+            "intake_year",
+            "intake_period",
+            "additional_info",
         ],
         "max_cycles": 15,
     },
@@ -614,6 +733,91 @@ def get_hub_missing_fields(hub: dict, session=None) -> list[str]:
 def is_hub_completed(hub: dict, session=None) -> bool:
     """Check if all target fields in the hub have been found."""
     return len(get_hub_missing_fields(hub, session=session)) == 0
+
+
+# Returns the valid NOTE_FIELDS list for the given entity_type ('university' or 'scholarship').
+def get_note_fields(entity_type: str = "university") -> list[str]:
+    return (
+        SCHOLARSHIP_NOTE_FIELDS
+        if entity_type == "scholarship"
+        else UNIVERSITY_NOTE_FIELDS
+    )
+
+
+# Returns the field definitions list for the given entity_type ('university' or 'scholarship').
+def get_field_definitions(entity_type: str = "university") -> list[dict]:
+    return SCHOLARSHIP_FIELDS if entity_type == "scholarship" else fields
+
+
+# Builds the save_note tool schema scoped to the given entity_type's NOTE_FIELDS.
+def get_ext_tools(entity_type: str = "university") -> list:
+    note_fields = get_note_fields(entity_type)
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "save_note",
+                "description": (
+                    "Save one fact you found on the current page. Call it once per fact. "
+                    "For list fields, give the items separated by commas."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "field": {
+                            "type": "string",
+                            "enum": note_fields,
+                            "description": f"which {entity_type} field this fact belongs to",
+                        },
+                        "value": {"type": "string", "description": "the fact itself"},
+                    },
+                    "required": ["field", "value"],
+                },
+            },
+        }
+    ]
+
+
+# Builds the save_verification tool schema scoped to the given entity_type's NOTE_FIELDS.
+def get_verify_tools(entity_type: str = "university") -> list:
+    note_fields = get_note_fields(entity_type)
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "save_verification",
+                "description": "Record verification result for a field by comparing existing database value against the current webpage.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "field": {
+                            "type": "string",
+                            "enum": note_fields,
+                            "description": "the field name being verified",
+                        },
+                        "status": {
+                            "type": "string",
+                            "enum": ["verified", "needs_update"],
+                            "description": "'verified' if the existing value matches the webpage; 'needs_update' if the webpage shows newer/changed data",
+                        },
+                        "confidence": {
+                            "type": "integer",
+                            "description": "confidence percentage from 0 to 100 based on clarity of evidence on the page",
+                        },
+                        "supporting_text": {
+                            "type": "string",
+                            "description": "exact supporting quote from the webpage text",
+                        },
+                        "replacement_value": {
+                            "type": "string",
+                            "description": "the updated value from the webpage (required when status is 'needs_update')",
+                        },
+                    },
+                    "required": ["field", "status", "confidence", "supporting_text"],
+                },
+            },
+        }
+    ]
 
 
 class ResearchSession:
@@ -641,14 +845,39 @@ class ResearchSession:
             entity_type if entity_type in ("auto", "university", "scholarship") else "auto"
         )
         self.existing_data = existing_data if isinstance(existing_data, dict) else {}
+        self._raw_priority_fields = list(priority_fields) if priority_fields else []
+        self.priority_fields = []
+        self.target_manager = []
+        self._rebuild_targets()
 
-        all_targets = copy.deepcopy(target_manager)
-        valid_targets = set(NOTE_FIELDS) | {t["target"] for t in all_targets}
+        self.page = None
+        self.notes = []
+        self.verifications = {}
+        self.target_field = self.next_target_field()
+        self.current_hub = None
+        self.visited_links = []
+        self.page_history = []
+        self.link_registry = {}
+        self.url_to_id = {}
+        self.button_registry = {}
+        self.tool_names = {}
+        self.link_list_info = {}
 
-        # Determine scoped target fields: priority_fields > existing_data keys (in verify mode) > all fields.
+    # Rebuilds target_manager and priority_fields from the active entity_type schema.
+    def _rebuild_targets(self) -> None:
+        base_template = (
+            SCHOLARSHIP_TARGET_FIELDS
+            if self.entity_type == "scholarship"
+            else UNIVERSITY_TARGET_FIELDS
+        )
+        all_targets = copy.deepcopy(base_template)
+        valid_targets = set(get_note_fields(self.entity_type)) | {
+            t["target"] for t in all_targets
+        }
+
         scoped_fields = None
-        if priority_fields:
-            valid = [f for f in priority_fields if f in valid_targets]
+        if self._raw_priority_fields:
+            valid = [f for f in self._raw_priority_fields if f in valid_targets]
             if valid:
                 scoped_fields = valid
         elif self.mode == "verify" and self.existing_data:
@@ -663,20 +892,13 @@ class ResearchSession:
         else:
             self.target_manager = all_targets
 
-        self.page = None
-        self.notes = []
-        self.verifications = {}
+    # Updates entity_type after auto-classification and switches target_manager to the matching schema.
+    def set_entity_type(self, entity_type: str) -> None:
+        self.entity_type = (
+            entity_type if entity_type in ("university", "scholarship") else "university"
+        )
+        self._rebuild_targets()
         self.target_field = self.next_target_field()
-        self.current_hub = None
-        self.visited_links = []
-        self.page_history = []
-        self.link_registry = {}
-        self.url_to_id = {}
-        self.button_registry = {}
-        self.tool_names = {}
-        self.link_list_info = {}
-        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-        self.output_path = str(RESULTS_DIR / f"{self.job_id}.json")
 
     # Selects and orders hubs based on entity_type and prioritized missing fields.
     def get_active_hubs(self) -> list[dict]:
@@ -768,7 +990,8 @@ class ResearchSession:
         page=None,
         page_text: str = "",
     ) -> str:
-        if field not in NOTE_FIELDS:
+        valid_fields = get_note_fields(self.entity_type)
+        if field not in valid_fields:
             return f"error: unknown field '{field}'."
         norm_status = "needs_update" if status == "needs_update" else "verified"
         conf = max(0, min(100, int(confidence)))
@@ -809,8 +1032,10 @@ class ResearchSession:
         print(f"\n saved verification: {entry} \n")
         return f"verified '{field}' ({norm_status}, {conf}%)"
 
-    # Groups all field verifications into verified, updates, and unverified sections and saves to disk.
+    # Groups all field verifications into verified, updates, and unverified sections and saves them to SQLite.
     def save_verification_results(self) -> dict:
+        from db import save_job_result
+
         verified = []
         updates = []
         unverified = []
@@ -841,9 +1066,15 @@ class ResearchSession:
             "updates": updates,
             "unverified": unverified,
         }
-        with open(self.output_path, "w", encoding="utf-8") as f:
-            json.dump(result, f, indent=2, ensure_ascii=False)
-        print(f"Verification result saved to {self.output_path}")
+        save_job_result(
+            job_id=self.job_id,
+            result=result,
+            mode=self.mode,
+            entity_type=self.entity_type,
+            target_url=self.start_url,
+            college_name=self.college_name,
+        )
+        print(f"Verification result saved to SQLite (job_id={self.job_id})")
         return result
 
 
@@ -1043,43 +1274,45 @@ def get_missing_fields(session=None):
     return [t for t in target_manager if t["status"] == "unknown"]
 
 
-# load previously saved results on scholarship_result.json (or session file) to continue from where you left off
+# Loads previously saved results from SQLite so a session can resume where it left off.
 def load_previous_results(session=None, file_path: str | None = None):
-    global notes, target_field
-    target_path = file_path or (
-        session.output_path
-        if session is not None and os.path.exists(session.output_path)
-        else "scholarship_result.json"
-    )
+    from db import get_job, get_latest_completed_job
+
     active_notes = session.notes if session is not None else notes
     active_tm = session.target_manager if session is not None else target_manager
-    if os.path.exists(target_path):
-        try:
-            with open(target_path, "r", encoding="utf-8") as f:
-                saved = json.load(f)
-            if isinstance(saved, dict):
-                loaded_count = 0
-                for k, v in saved.items():
-                    if v is not None and v != [] and v != "":
-                        if isinstance(v, list):
-                            if k == "deadline" and v and isinstance(v[0], dict):
-                                val_str = json.dumps(v)
-                            else:
-                                val_str = ", ".join(str(item) for item in v)
+
+    saved = None
+    try:
+        if session is not None and session.job_id:
+            job = get_job(session.job_id)
+            if job and isinstance(job.get("result"), dict):
+                saved = job["result"]
+        if saved is None:
+            latest = get_latest_completed_job()
+            if latest and isinstance(latest.get("result"), dict):
+                saved = latest["result"]
+
+        if isinstance(saved, dict):
+            loaded_count = 0
+            for k, v in saved.items():
+                if v is not None and v != [] and v != "":
+                    if isinstance(v, list):
+                        if k == "deadline" and v and isinstance(v[0], dict):
+                            val_str = json.dumps(v)
                         else:
-                            val_str = str(v)
-                        active_notes.append(
-                            {"field": k, "value": val_str, "source": "saved_results"}
-                        )
-                        for t in active_tm:
-                            if t["target"] == k:
-                                t["status"] = "found"
-                                loaded_count += 1
-                print(
-                    f"Resumed {loaded_count} previously found fields from {target_path}"
-                )
-        except Exception as e:
-            print(f"Could not load previous results: {e}")
+                            val_str = ", ".join(str(item) for item in v)
+                    else:
+                        val_str = str(v)
+                    active_notes.append(
+                        {"field": k, "value": val_str, "source": "saved_results"}
+                    )
+                    for t in active_tm:
+                        if t["target"] == k:
+                            t["status"] = "found"
+                            loaded_count += 1
+            print(f"Resumed {loaded_count} previously found fields from SQLite")
+    except Exception as e:
+        print(f"Could not load previous results from SQLite: {e}")
 
 
 # Sets the target URL and base domain on the provided session or legacy globals.
@@ -1101,14 +1334,10 @@ def reset_research_session(clear_saved_file: bool = False, session=None):
     """Reset in-memory notes and target statuses for a fresh university crawl."""
     if session is not None:
         session.notes.clear()
+        session.verifications.clear()
         session.target_field = None
         for t in session.target_manager:
             t["status"] = "unknown"
-        if clear_saved_file and os.path.exists(session.output_path):
-            try:
-                os.remove(session.output_path)
-            except Exception as e:
-                print(f"[Research Session] Warning clearing {session.output_path}: {e}")
         print(f"[Research Session:{session.job_id[:8]}] Session state reset for fresh crawl.")
         return
     global notes, target_field
@@ -1116,12 +1345,6 @@ def reset_research_session(clear_saved_file: bool = False, session=None):
     target_field = None
     for t in target_manager:
         t["status"] = "unknown"
-    if clear_saved_file and os.path.exists("scholarship_result.json"):
-        try:
-            os.remove("scholarship_result.json")
-            print("[Research Session] Cleared previous scholarship_result.json.")
-        except Exception as e:
-            print(f"[Research Session] Warning clearing scholarship_result.json: {e}")
     print("[Research Session] Session state reset for fresh crawl.")
 
 
@@ -1167,30 +1390,33 @@ def standardize_deadline_items(parsed_items, reference_year=None):
             if isinstance(item, dict):
                 if "deadline_type" in item and "date" in item:
                     dtype = str(item["deadline_type"]).strip().upper()
-                    dval = normalize_date_str(item["date"], reference_year)
-                    standardized.append({"deadline_type": dtype, "date": dval})
-                elif "type" in item and "date" in item:
+                    raw_d = item.get("deadline_date") or item.get("date")
+                    dval = normalize_date_str(raw_d, reference_year)
+                    standardized.append({"deadline_type": dtype, "deadline_date": dval})
+                elif "type" in item and ("date" in item or "deadline_date" in item):
                     dtype = str(item["type"]).strip().upper()
-                    dval = normalize_date_str(item["date"], reference_year)
-                    standardized.append({"deadline_type": dtype, "date": dval})
+                    raw_d = item.get("deadline_date") or item.get("date")
+                    dval = normalize_date_str(raw_d, reference_year)
+                    standardized.append({"deadline_type": dtype, "deadline_date": dval})
                 else:
                     for k, v in item.items():
                         dtype = str(k).strip().upper()
                         dval = normalize_date_str(v, reference_year)
-                        standardized.append({"deadline_type": dtype, "date": dval})
+                        standardized.append({"deadline_type": dtype, "deadline_date": dval})
             elif isinstance(item, str):
                 standardized.append(
                     {
                         "deadline_type": "OTHER",
-                        "date": normalize_date_str(item, reference_year),
+                        "deadline_date": normalize_date_str(item, reference_year),
                     }
                 )
     elif isinstance(parsed_items, dict):
-        if "deadline_type" in parsed_items and "date" in parsed_items:
+        if "deadline_type" in parsed_items and ("date" in parsed_items or "deadline_date" in parsed_items):
+            raw_d = parsed_items.get("deadline_date") or parsed_items.get("date")
             standardized.append(
                 {
                     "deadline_type": str(parsed_items["deadline_type"]).strip().upper(),
-                    "date": normalize_date_str(parsed_items["date"], reference_year),
+                    "deadline_date": normalize_date_str(raw_d, reference_year),
                 }
             )
         else:
@@ -1198,7 +1424,7 @@ def standardize_deadline_items(parsed_items, reference_year=None):
                 standardized.append(
                     {
                         "deadline_type": str(k).strip().upper(),
-                        "date": normalize_date_str(v, reference_year),
+                        "deadline_date": normalize_date_str(v, reference_year),
                     }
                 )
     return standardized
@@ -1322,10 +1548,55 @@ def parse_deadlines_with_llm(deadline_texts: list[str]) -> list[dict]:
                 fallback.append(
                     {
                         "deadline_type": "OTHER",
-                        "date": normalize_date_str(val, current_year),
+                        "deadline_date": normalize_date_str(val, current_year),
                     }
                 )
     return fallback
+
+
+# Coerces a raw extracted value to float (for Postgres numeric columns), or returns None.
+def _coerce_float(val) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    m = re.search(r"-?\d[\d,]*(?:\.\d+)?", str(val))
+    if not m:
+        return None
+    try:
+        return float(m.group(0).replace(",", ""))
+    except ValueError:
+        return None
+
+
+# Coerces a raw extracted value to int (for Postgres int4 columns), or returns None.
+def _coerce_int(val) -> int | None:
+    f = _coerce_float(val)
+    return int(round(f)) if f is not None else None
+
+
+# Coerces a raw extracted value to bool (for Postgres bool columns), or returns None.
+def _coerce_bool(val) -> bool | None:
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return None
+    s = str(val).strip().lower()
+    if s in ("true", "yes", "1"):
+        return True
+    if s in ("false", "no", "0"):
+        return False
+    return None
+
+
+# Coerces a raw extracted date string to YYYY-MM-DD (for Postgres date columns), or returns None.
+def _coerce_date(val) -> str | None:
+    if not val:
+        return None
+    norm = normalize_date_str(str(val).strip())
+    if norm and re.match(r"^\d{4}-\d{2}-\d{2}$", norm):
+        return norm
+    return None
 
 
 # save_note to cache notes after extraction, save_results() returns json valid output from the saved notes
@@ -1333,8 +1604,10 @@ def parse_deadlines_with_llm(deadline_texts: list[str]) -> list[dict]:
 def save_note(field, value, page=None, session=None):
     """Store one fact. The source URL is stamped by YOUR code, so the model can't invent it."""
     global target_field
-    if field not in NOTE_FIELDS:
-        return f"error: unknown field '{field}'. Use one of: {', '.join(NOTE_FIELDS)}"
+    entity_type = session.entity_type if session is not None else "university"
+    valid_fields = get_note_fields(entity_type)
+    if field not in valid_fields:
+        return f"error: unknown field '{field}'. Use one of: {', '.join(valid_fields)}"
     active_page = page if page is not None else (session.page if session is not None else None)
     source_url = (
         active_page.url
@@ -1362,111 +1635,214 @@ def save_note(field, value, page=None, session=None):
     return f"saved ({len(active_notes)} notes)"  # short confirmation only, not the facts
 
 
-# Assembles recorded notes into the final structured JSON and writes it to the session's output file.
+# Assembles recorded notes into the university or scholarship Postgres-aligned schema and saves to SQLite.
 def save_results(session=None):
-    """Assemble raw notes into the target JSON and write it to the session output file."""
-    list_fields = {
-        "eligible_countries",
-        "fields",
-        "english_proficency_required",
-        "required_documents",
-        "accepted_english_proficiency_tests",
-    }
-    funding_keys = {
-        "funding_tuition",
-        "funding_living",
-        "funding_travel",
-        "funding_accommodation",
-    }
-
-    result = {
-        "organization": None,
-        "eligible_countries": [],
-        "notable_accolades": [],
-        "education_levels": [],
-        "fields": [],
-        "minimum_gpa": None,
-        "max_age": None,
-        "deadline": [],
-        "required_documents": [],
-        "application_url": None,
-        "application_process": None,
-        "number_of_recommendation_letters_required": None,
-        "essays_required": None,
-        "financial_aid_policy": None,
-        "tuition_waiver_threshold": None,
-        "accepted_application_platform": [],
-        "application_fee": None,
-        "country_located": None,
-        "campus_locations": [],
-        "university_type": None,
-        "minimum_standardized_test_scores": [],
-        "school_year_starting_date": None,
-        "funding_type": None,
-        "annual_tuitioin_coveratge_cost": None,
-        "recommendation_letter_types": None,
-        "program_delivery_mode": None,
-        "need_blind": None,
-        "sat_required": None,
-        "english_proficiency_required": None,
-        "accepted_english_proficiency_tests": [],
-    }
-
-    bool_vals = ["need_blind", "sat_required", "english_proficiency_required"]
+    """Assemble raw notes into the target schema (university or scholarship) and store in SQLite."""
+    entity_type = session.entity_type if session is not None else "university"
     active_notes = session.notes if session is not None else notes
 
-    deadline_notes = []
-    for note in active_notes:
-        field = note["field"]
-        value = note["value"]
-        if field == "deadline":
-            deadline_notes.append(str(value))
-            continue
-        elif field in list_fields or isinstance(result.get(field), list):
-            if result.get(field) is None:
-                result[field] = []
-            items = [v.strip() for v in str(value).split(",") if v.strip()]
-            for item in items:
-                if item not in result[field]:
-                    result[field].append(item)
-        elif field in funding_keys:
-            if "funding" not in result:
-                result["funding"] = {}
-            sub_key = field.split("_", 1)[1]  # e.g. "funding_tuition" -> "tuition"
-            result["funding"][sub_key] = value
-        elif field in bool_vals:
-            try:
-                value = json.loads(value)
-            except (json.JSONDecodeError, TypeError):
-                if str(value).lower() == "true":
-                    value = True
-                elif str(value).lower() == "false":
-                    value = False
-                else:
-                    value = None
-            result[field] = value  # write resolved bool back to result
-        else:
-            result[field] = value  # scalar field: last note wins
+    if entity_type == "scholarship":
+        result = {
+            "name": None,
+            "description": None,
+            "overview": None,
+            "provider_name": None,
+            "provider_type": None,
+            "provider_country": None,
+            "provider_website": None,
+            "official_source_url": session.start_url if session is not None else None,
+            "scholarship_types": [],
+            "study_levels": [],
+            "study_modes": [],
+            "fields_of_study": [],
+            "eligible_countries": [],
+            "excluded_countries": [],
+            "nationality_restrictions": None,
+            "international_students_eligible": None,
+            "destination_countries": [],
+            "minimum_gpa": None,
+            "gpa_scale": None,
+            "minimum_age": None,
+            "maximum_age": None,
+            "academic_requirements": [],
+            "language_requirements": [],
+            "work_experience_required": None,
+            "other_requirements": [],
+            "funding_type": None,
+            "tuition_coverage": None,
+            "tuition_percentage": None,
+            "living_allowance_amount": None,
+            "living_allowance_currency": None,
+            "living_allowance_frequency": None,
+            "accommodation_covered": None,
+            "health_insurance_covered": None,
+            "travel_allowance_covered": None,
+            "visa_costs_covered": None,
+            "other_benefits": [],
+            "application_url": None,
+            "application_method": None,
+            "application_fee": None,
+            "application_fee_currency": None,
+            "requires_university_admission": None,
+            "separate_scholarship_application": None,
+            "required_documents": [],
+            "selection_process": [],
+            "application_open_date": None,
+            "application_deadline": None,
+            "deadline_type": None,
+            "deadline_timezone": None,
+            "number_of_awards": None,
+            "duration_years": None,
+            "renewable": None,
+            "renewal_conditions": [],
+            "intake_year": None,
+            "intake_period": None,
+            "host_universities": [],
+            "degree_required_before_application": None,
+            "source_urls": [],
+            "additional_info": [],
+        }
+        bool_cols = {
+            "international_students_eligible",
+            "work_experience_required",
+            "accommodation_covered",
+            "health_insurance_covered",
+            "travel_allowance_covered",
+            "visa_costs_covered",
+            "requires_university_admission",
+            "separate_scholarship_application",
+            "renewable",
+            "degree_required_before_application",
+        }
+        int_cols = {"minimum_age", "maximum_age", "number_of_awards", "intake_year"}
+        numeric_cols = {
+            "minimum_gpa",
+            "gpa_scale",
+            "tuition_percentage",
+            "living_allowance_amount",
+            "application_fee",
+            "duration_years",
+        }
+        date_cols = {"application_open_date", "application_deadline"}
 
-    if deadline_notes:
-        result["deadline"] = parse_deadlines_with_llm(deadline_notes)
+        seen_sources = []
+        if session is not None and session.start_url:
+            seen_sources.append(session.start_url)
+
+        for note in active_notes:
+            field = note["field"]
+            value = note["value"]
+            src = note.get("source")
+            if src and src != "unknown" and src not in seen_sources:
+                seen_sources.append(src)
+            if field not in result:
+                continue
+            if isinstance(result[field], list):
+                items = [v.strip() for v in str(value).split(",") if v.strip()]
+                for item in items:
+                    if item not in result[field]:
+                        result[field].append(item)
+            elif field in bool_cols:
+                result[field] = _coerce_bool(value)
+            elif field in int_cols:
+                result[field] = _coerce_int(value)
+            elif field in numeric_cols:
+                result[field] = _coerce_float(value)
+            elif field in date_cols:
+                result[field] = _coerce_date(value)
+            else:
+                result[field] = value
+
+        result["source_urls"] = seen_sources
     else:
-        result["deadline"] = []
+        result = {
+            "organization": None,
+            "eligible_countries": [],
+            "notable_accolades": [],
+            "education_levels": [],
+            "fields": [],
+            "minimum_gpa": None,
+            "max_age": None,
+            "deadline": [],
+            "required_documents": [],
+            "application_url": None,
+            "application_process": None,
+            "number_of_recommendation_letters_required": None,
+            "essays_required": None,
+            "financial_aid_policy": None,
+            "tuition_waiver_threshold": None,
+            "accepted_application_platform": [],
+            "application_fee": None,
+            "country_located": None,
+            "campus_locations": [],
+            "university_type": None,
+            "minimum_standardized_test_scores": [],
+            "school_year_starting_date": None,
+            "funding_type": None,
+            "annual_tuition_coverage_cost": None,
+            "age_restrictions": None,
+            "recommendation_letter_types": None,
+            "program_delivery_mode": None,
+            "need_blind": None,
+            "sat_required": None,
+            "english_proficiency_required": None,
+            "accepted_english_proficiency_tests": [],
+        }
+
+        bool_vals = {"need_blind", "sat_required", "english_proficiency_required"}
+        int_vals = {"max_age"}
+        numeric_vals = {
+            "minimum_gpa",
+            "tuition_waiver_threshold",
+            "annual_tuition_coverage_cost",
+        }
+        deadline_notes = []
+
+        for note in active_notes:
+            field = note["field"]
+            value = note["value"]
+            if field == "deadline":
+                deadline_notes.append(str(value))
+                continue
+            elif isinstance(result.get(field), list):
+                items = [v.strip() for v in str(value).split(",") if v.strip()]
+                for item in items:
+                    if item not in result[field]:
+                        result[field].append(item)
+            elif field in bool_vals:
+                result[field] = _coerce_bool(value)
+            elif field in int_vals:
+                result[field] = _coerce_int(value)
+            elif field in numeric_vals:
+                result[field] = _coerce_float(value)
+            else:
+                result[field] = value
+
+        if deadline_notes:
+            result["deadline"] = parse_deadlines_with_llm(deadline_notes)
+        else:
+            result["deadline"] = []
+
+    from db import save_job_result
 
     if session is not None:
         result["job_id"] = session.job_id
         result["mode"] = session.mode
         result["entity_type"] = session.entity_type
-        output_path = session.output_path
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(result, f, indent=2, ensure_ascii=False)
-        print(f"Result saved to {output_path}")
+        save_job_result(
+            job_id=session.job_id,
+            result=result,
+            mode=session.mode,
+            entity_type=session.entity_type,
+            target_url=session.start_url,
+            college_name=session.college_name,
+        )
+        print(f"Result saved to SQLite (job_id={session.job_id})")
     else:
-        output_path = "scholarship_result.json"
-        with FILE_WRITE_LOCK:
-            with open(output_path, "w", encoding="utf-8") as f:
-                json.dump(result, f, indent=2, ensure_ascii=False)
-        print(f"Result saved to {output_path}")
+        fallback_id = str(uuid.uuid4())
+        result["job_id"] = fallback_id
+        save_job_result(job_id=fallback_id, result=result)
+        print(f"Result saved to SQLite (job_id={fallback_id})")
     return result
 
 
@@ -1732,7 +2108,7 @@ def nav_walkthrough_record(
         print(f"error making an entery: {e}")
 
 
-# Reads a previously saved JSON result by job_id (from SQLite or disk), or falls back to the latest result.
+# Reads a previously saved result from SQLite by job_id, or falls back to the latest completed job.
 def previous_result(job_id: str | None = None):
     from db import get_job, get_latest_completed_job
 
@@ -1740,31 +2116,13 @@ def previous_result(job_id: str | None = None):
         job = get_job(job_id)
         if job and job.get("result") is not None:
             return job["result"]
-        safe_id = Path(job_id).name
-        if not safe_id.endswith(".json"):
-            safe_id = f"{safe_id}.json"
-        target_file = RESULTS_DIR / safe_id
-        if target_file.exists():
-            with open(target_file, "r", encoding="utf-8") as f:
-                return json.load(f)
-        raise FileNotFoundError(f"No result found for job_id '{job_id}'")
+        raise FileNotFoundError(f"No result found in SQLite for job_id '{job_id}'")
 
     latest_job = get_latest_completed_job()
     if latest_job and latest_job.get("result") is not None:
         return latest_job["result"]
 
-    if RESULTS_DIR.exists():
-        json_files = sorted(
-            RESULTS_DIR.glob("*.json"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        if json_files:
-            with open(json_files[0], "r", encoding="utf-8") as f:
-                return json.load(f)
-
-    with open("scholarship_result.json", "r", encoding="utf-8") as f:
-        return json.load(f)
+    raise FileNotFoundError("No completed results found in SQLite.")
 
 
 if __name__ == "__main__":
