@@ -1,0 +1,76 @@
+{
+  "organization": "NTU (Nanyang Technological University, Singapore)",
+  "eligible_countries": [
+    "International students (option to apply for a tuition grant in the online application",
+    "with a commitment to work in a Singapore registered company for 3 years upon graduation)"
+  ],
+  "notable_accolades": [
+    "NTU rises to rank 28th in latest Times Higher Education World University Rankings"
+  ],
+  "education_levels": [
+    "Undergraduate",
+    "Graduate"
+  ],
+  "fields": [
+    "business",
+    "engineering",
+    "medicine",
+    "science",
+    "computing",
+    "humanities",
+    "education"
+  ],
+  "minimum_gpa": null,
+  "max_age": null,
+  "deadline": [
+    {
+      "deadline_type": "INTERNATIONAL",
+      "date": "2027-03-19"
+    },
+    {
+      "deadline_type": "IB",
+      "date": "2027-03-19"
+    },
+    {
+      "deadline_type": "FD",
+      "date": "2027-07-31"
+    },
+    {
+      "deadline_type": "FD",
+      "date": "2026-11-18"
+    },
+    {
+      "deadline_type": "FD",
+      "date": "2026-12-31"
+    }
+  ],
+  "required_documents": [],
+  "application_url": null,
+  "application_process": "1. Select the applicable application portal. 2. Complete the online form. 3. Pay the application fee. 4. Submit your supporting documents.",
+  "number_of_recommendation_letters_required": null,
+  "essays_required": null,
+  "financial_aid_policy": null,
+  "tuition_waiver_threshold": null,
+  "accepted_application_platform": [],
+  "application_fee": null,
+  "country_located": "Singapore",
+  "campus_locations": [
+    "Yunnan Garden (main campus area featuring iconic landmarks such as Wee Cho Yaw Plaza",
+    "the UOB Innovation Hub",
+    "The Wave",
+    "The Arc and the School of Art",
+    "Design and Media building)"
+  ],
+  "university_type": null,
+  "minimum_standardized_test_scores": [],
+  "school_year_starting_date": null,
+  "funding_type": null,
+  "annual_tuitioin_coveratge_cost": null,
+  "recommendation_letter_types": null,
+  "program_delivery_mode": null,
+  "need_blind": null,
+  "sat_required": null,
+  "english_proficiency_required": null,
+  "accepted_english_proficiency_tests": [],
+  "job_id": "96bbf9d4-c2b6-4f1d-ba63-e0c9f1f393d7"
+}

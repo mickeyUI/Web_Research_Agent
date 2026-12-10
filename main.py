@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from db import create_job, get_job, init_db, mark_stale_jobs_failed
 from helper_functions import previous_result
@@ -37,6 +37,12 @@ class ResearchRequest(BaseModel):
     url: str | None = None
     college_name: str | None = None
     fresh: bool = False
+
+    @model_validator(mode="after")
+    def require_target(self) -> "ResearchRequest":
+        if self.url is None and self.college_name is None:
+            raise ValueError("Either 'url' or 'college_name' must be provided.")
+        return self
 
 
 # Queues an asynchronous research job in SQLite and returns its job_id immediately.

@@ -4429,3 +4429,535 @@ Next Action: Call get_links and pick links that lead to the remaining missing fi
 
 ---------------------=========================--------------------------------==========================------------------------
     
+        report---2026-12-10 10:48:27.907482
+        [{'role': 'system', 'content': 'You are the navigation agent for a university admissions and scholarship research system.\nYour job is to explore the university website to accomplish the active Research Hub Mission.\n\nYour workflow:\n1. Call `scanAndExtract` on the current page to extract all admissions and financial information present.\n2. If the result lists "Interactive buttons found on this page", call `clickButton(btn_id)` ONLY if the button label is specifically relevant to the missing fields (e.g. FAQ or Requirements tabs). Otherwise, proceed directly to get_links.\n3. Call `get_links` to view prioritized candidate links on the current page.\n4. Pick the most promising link for the active Research Hub Mission and call `openPage` with its `link_id` (or pass a direct URL string to `openPage` if you know the exact URL).\n\nAdditional rules:\n- Stay focused on the active Research Hub Mission (e.g. explore the admissions section thoroughly before moving to financial aid).\n- Consider hierarchical paths: admissions requirements, testing, and deadlines are typically under /admission, /apply, or /international.\n- Skip irrelevant links (e.g. athletics, news, alumni magazine, social media, general student logins).\n- Skip pages already listed under "Recently Visited URLs" — jump to the most relevant unvisited link instead.\n- When all fields across the hub or site have been investigated, call `save_results`.\n\nUse only the provided tools: `scanAndExtract`, `clickButton`, `get_links`, `openPage`, `save_results`, `call_user`.'}, {'role': 'user', 'content': "Active Research Hub Mission: 'Academics, Overview & Campus Locations Hub'\nMission Objective: Navigate to and explore the About, Academics, Degree Programs/Majors, Campus Locations, and Profile pages. Find: official university name, country located, campus locations, university classification/type, degree levels offered, academic fields/majors available, eligible countries, and notable accolades.\nStarting URL: https://www.ntu.edu.sg/\n\n## Priority Missing Fields for This Hub:\ncampus_locations, university_type\n\n## Other Missing Fields Across Site:\nminimum_gpa, required_documents, application_url, number_of_recommendation_letters_required, essays_required, financial_aid_policy, tuition_waiver_threshold, accepted_application_platform, application_fee, minimum_standardized_test_scores, funding_type, annual_tuition_coverage_cost, recommendation_letter_types, need_blind, sat_required, english_proficiency_required, accepted_english_proficiency_tests\n\n## Already Found (skip navigating solely for these):\n  - organization: NTU (Nanyang Technological University, Singapore)\n  - notable_accolades: NTU rises to rank 28th in latest Times Higher Education World University Ranking\n  - country_located: Singapore\n  - education_levels: Undergraduate, Graduate\n  - deadline: PSEA/CPF Education Loan Scheme (AY26/27, Sem 2): Nov 01 – Dec 31\n  - application_process: 1. Select the applicable application portal. 2. Complete the online form. 3. Pay\n  - eligible_countries: International students (option to apply for a tuition grant in the online applic\n  - fields: business, engineering, medicine, science, computing, humanities, education\n\n## Recently Visited URLs (skip re-scanning these):\n  - https://www.ntu.edu.sg/admissions\n  - https://www.ntu.edu.sg/admissions/ug\n  - https://www.ntu.edu.sg/admissions/undergraduate/admissions\n  - https://www.ntu.edu.sg/admissions/undergraduate/admissions/general-admission-requirements\n  - https://www.ntu.edu.sg/admissions/undergraduate/admissions/application-process\n  - https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding\n  - https://www.ntu.edu.sg/undergraduate/application\n  - https://www.ntu.edu.sg/undergraduate/igp\n  - https://www.ntu.edu.sg/admissions/undergraduate/important-links/important-dates\n  - https://www.ntu.edu.sg/admissions\n  - https://www.ntu.edu.sg/admissions/ug\n  - https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/financial-aid\n  - https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/tuition-fees\n  - https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/tuition-fees\n\nBegin: call `scanAndExtract`, then `get_links`, then `openPage` ? all in this turn."}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning="We need to start at the starting URL https://www.ntu.edu.sg/. We'll call scanAndExtract, then get_links.", tool_calls=[ChatCompletionMessageToolCall(id='fc_4e30df9b-eb97-437d-b2a9-cdebe58a9dfd', function=Function(arguments='{}', name='scanAndExtract'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_4e30df9b-eb97-437d-b2a9-cdebe58a9dfd', 'content': "[Extraction Summary on /]\nNewly saved on this page: (None - no new target fields found on this page)\n\nStill missing in 'Academics, Overview & Campus Locations Hub' (2):\n  campus_locations, university_type\n\nNext Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, call clickButton; otherwise call get_links and pick links leading to the missing fields above.\n\nInteractive buttons found on this page (call clickButton to reveal hidden content):\n  [0] 1\n  [1] 2"}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning='We have interactive buttons labeled "1" and "2". Not sure what they are. Probably navigation tabs for "About NTU" or "Campus". Might be relevant. But we need campus_locations and university_type. Likely on an "About NTU" or "Our Campus" page. Let\'s click button 1 maybe reveals "About".', tool_calls=[ChatCompletionMessageToolCall(id='fc_ce76401a-e85b-40bb-9057-9d55ed44b985', function=Function(arguments='{"btn_id":0}', name='clickButton'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_ce76401a-e85b-40bb-9057-9d55ed44b985', 'content': "Clicked '1'. Call scanAndExtract again to read the revealed content."}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning='Now scan again.', tool_calls=[ChatCompletionMessageToolCall(id='fc_20177f74-5c57-4063-9f98-c2a75e596047', function=Function(arguments='{}', name='scanAndExtract'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_20177f74-5c57-4063-9f98-c2a75e596047', 'content': "[Extraction Summary on /]\nNewly saved on this page: (None - no new target fields found on this page)\n\nStill missing in 'Academics, Overview & Campus Locations Hub' (2):\n  campus_locations, university_type\n\nNext Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, call clickButton; otherwise call get_links and pick links leading to the missing fields above.\n\nInteractive buttons found on this page (call clickButton to reveal hidden content):\n  [0] 1\n  [1] 2"}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning="Button 2 maybe further. Let's click button 2.", tool_calls=[ChatCompletionMessageToolCall(id='fc_8b5160eb-ba78-4fa8-a3f8-254544f54588', function=Function(arguments='{"btn_id":1}', name='clickButton'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_8b5160eb-ba78-4fa8-a3f8-254544f54588', 'content': "Clicked '2'. Call scanAndExtract again to read the revealed content."}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning='Now scan.', tool_calls=[ChatCompletionMessageToolCall(id='fc_26618a1b-cab2-422a-8cf0-49409853cd91', function=Function(arguments='{}', name='scanAndExtract'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_26618a1b-cab2-422a-8cf0-49409853cd91', 'content': "[Extraction Summary on /]\nNewly saved on this page: (None - no new target fields found on this page)\n\nStill missing in 'Academics, Overview & Campus Locations Hub' (2):\n  campus_locations, university_type\n\nNext Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, call clickButton; otherwise call get_links and pick links leading to the missing fields above.\n\nInteractive buttons found on this page (call clickButton to reveal hidden content):\n  [0] 1\n  [1] 2"}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning="It seems the homepage may have some JS that doesn't load content via click? Possibly need to scroll or there are other sections.\n\nLet's get links.", tool_calls=[ChatCompletionMessageToolCall(id='fc_5421add7-eddc-4d1f-a7ad-962f5171a030', function=Function(arguments='{}', name='get_links'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_5421add7-eddc-4d1f-a7ad-962f5171a030', 'content': '(Older link list from /: 27 links omitted to conserve tokens.)'}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning='We need campus_locations and university_type. Likely on About Us page. Let\'s open "About Us".', tool_calls=[ChatCompletionMessageToolCall(id='fc_6cd38f05-51a0-489b-b00d-05a67fbc8c8e', function=Function(arguments='{"link_id":1}', name='openPage'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_6cd38f05-51a0-489b-b00d-05a67fbc8c8e', 'content': 'navigated to link: https://www.ntu.edu.sg/about-us'}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning='Now scan.', tool_calls=[ChatCompletionMessageToolCall(id='fc_91d672fb-76f9-43b9-a7fd-2a1f573d2d2d', function=Function(arguments='{}', name='scanAndExtract'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_91d672fb-76f9-43b9-a7fd-2a1f573d2d2d', 'content': "[Extraction Summary on /about-us]\nNewly saved on this page (1 field(s)):\n  - campus_locations: Yunnan Garden (main campus area featuring iconic landmarks such as Wee Cho Yaw P\n\nStill missing in 'Academics, Overview & Campus Locations Hub' (1):\n  university_type\n\nNext Action: Call get_links and pick links that lead to the remaining missing fields above."}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning='Now we need university_type. Likely also on About Us or maybe "About NTU" subpages like "History" or "Our Vision". Let\'s get links on this page.', tool_calls=[ChatCompletionMessageToolCall(id='fc_4b41bb91-1208-407b-b486-650295192ad9', function=Function(arguments='{}', name='get_links'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_4b41bb91-1208-407b-b486-650295192ad9', 'content': 'id | label | path\n101 | Facts & Figures | /about-us/facts-figures\n103 | Smart Campus Discover how next-generation technologies are t | /about-us/smart-campus\n98 | The Chancellery | /about-us/the-chancellery\n15 | Board of Trustees | /about-us/board-of-trustees\n99 | University Leadership | /about-us/university-leadership\n100 | Our History | /about-us/history\n102 | Annual Report | /about-us/annual-reports\n104 | NTU Global Join our growing network of partners to create gl | /about-us/global\n23 | Join us | /about-us/build-a-career-at-ntu\n22 | Visit NTU Getting to NTU by car, by MRT, by bus or even by N | /about-us/visiting-ntu\n25 | Contact Us | /about-us/contact-us | footer\n105 | Industry Partnerships Develop collaborations that accelerate | /industry\n3 | Education | /education | nav\n4 | Research | /research | nav\n5 | Innovation | /innovation | nav\n6 | Life at NTU | /life-at-ntu | nav\n7 | Alumni | /alumni | nav\n28 | Corporate NTU | / | nav\n16 | 中文 | /main/cn | footer\n17 | NTU Library | /education/libraries | footer\n18 | Suppliers | /collaborate-with-us/information-for-suppliers | footer\n19 | Staff Intranet | / | footer\n20 | Student Intranet | / | footer\n21 | Give to NTU | /giving/home | footer\n24 | A-Z Directory | /footer/a-z-directory | footer\n26 | Xiaohongshu | /ntu-rednote | footer\n27 | Legal | /legal | footer\n2 | Admissions | /admissions | nav'}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning='University_type: likely "Public university", "Research university", "Autonomous university". Possibly in Facts & Figures page. Let\'s open that.', tool_calls=[ChatCompletionMessageToolCall(id='fc_1b8a9b3a-dbf6-4b9b-a671-4135f6b24bfb', function=Function(arguments='{"link_id":101}', name='openPage'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_1b8a9b3a-dbf6-4b9b-a671-4135f6b24bfb', 'content': 'navigated to link: https://www.ntu.edu.sg/about-us/facts-figures'}]
+        
+        saved notes -----
+
+            [{'field': 'organization', 'value': 'NTU (Nanyang Technological University, Singapore)', 'source': 'https://www.ntu.edu.sg/'}, {'field': 'notable_accolades', 'value': 'NTU rises to rank 28th in latest Times Higher Education World University Rankings', 'source': 'https://www.ntu.edu.sg/'}, {'field': 'country_located', 'value': 'Singapore', 'source': 'https://www.ntu.edu.sg/'}, {'field': 'education_levels', 'value': 'Undergraduate, Graduate', 'source': 'https://www.ntu.edu.sg/admissions'}, {'field': 'deadline', 'value': 'International qualifications: 15 October to 19 March 2027', 'source': 'https://www.ntu.edu.sg/admissions/undergraduate/admissions'}, {'field': 'deadline', 'value': 'IB Diploma application window: 15 October 2026 to 19 March 2027', 'source': 'https://www.ntu.edu.sg/admissions/undergraduate/admissions'}, {'field': 'deadline', 'value': 'Application for AY2027 opens for students with international qualifications (including IB Diploma): 15 October 2026', 'source': 'https://www.ntu.edu.sg/admissions/undergraduate/admissions'}, {'field': 'deadline', 'value': 'Application for AY2027 opens for students with NUS High School Diploma: 01 December 2026', 'source': 'https://www.ntu.edu.sg/admissions/undergraduate/admissions'}, {'field': 'application_process', 'value': '1. Select the applicable application portal. 2. Complete the online form. 3. Pay the application fee. 4. Submit your supporting documents.', 'source': 'https://www.ntu.edu.sg/admissions/undergraduate/admissions'}, {'field': 'eligible_countries', 'value': 'International students (option to apply for a tuition grant in the online application, with a commitment to work in a Singapore registered company for 3 years upon graduation)', 'source': 'https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding'}, {'field': 'fields', 'value': 'business, engineering, medicine, science, computing, humanities, education', 'source': 'https://www.ntu.edu.sg/admissions/undergraduate'}, {'field': 'deadline', 'value': 'Bursaries (AY26/27): Apr 15 – Jul 31', 'source': 'https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/financial-aid'}, {'field': 'deadline', 'value': 'Mendaki TTFS (AY26/27, Sem 2): Oct 14 – Nov 18', 'source': 'https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/financial-aid'}, {'field': 'deadline', 'value': 'PSEA/CPF Education Loan Scheme (AY26/27, Sem 2): Nov 01 – Dec 31', 'source': 'https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/financial-aid'}, {'field': 'campus_locations', 'value': 'Yunnan Garden (main campus area featuring iconic landmarks such as Wee Cho Yaw Plaza, the UOB Innovation Hub, The Wave, The Arc and the School of Art, Design and Media building)', 'source': 'https://www.ntu.edu.sg/about-us'}]
+
+        visited Links ===============
+        
+            ['https://www.ntu.edu.sg/admissions', 'https://www.ntu.edu.sg/admissions/ug', 'https://www.ntu.edu.sg/admissions/undergraduate/admissions', 'https://www.ntu.edu.sg/admissions/undergraduate/admissions/general-admission-requirements', 'https://www.ntu.edu.sg/admissions/undergraduate/admissions/application-process', 'https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding', 'https://www.ntu.edu.sg/undergraduate/application', 'https://www.ntu.edu.sg/undergraduate/igp', 'https://www.ntu.edu.sg/admissions/undergraduate/important-links/important-dates', 'https://www.ntu.edu.sg/admissions', 'https://www.ntu.edu.sg/admissions/ug', 'https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/financial-aid', 'https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/tuition-fees', 'https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/tuition-fees', 'https://www.ntu.edu.sg/about-us', 'https://www.ntu.edu.sg/about-us/facts-figures']
+            
+        page history ==================
+        
+            [{'kept': 'Empowering students to thrive in the age of AI\n12\nAll Achievements Announcements Education Research\nNTU rises to rank 28th in latest Times Higher Education World University Rankings\nSoftware to track carbon-capturing rocks\nGlobal experts gather at NTU to rethink the role of AI in medicine\nThe real reason we don’t go out for Friday dinner and drinks with friends any more: Opinion\nNTU scientists develop non-toxic ‘light-activated’ compound for safer 3D printing\nHostility in online heatwave discussions show signs of contagion, NTU Singapore-led study suggests\nLoad More\nUpcoming events\nEngage with us', 'droped': ''}, {'kept': 'Get ready for an education experience like no other. With a diverse list of programmes to choose from, pick one that best suits your interests. Our broad based curriculum gives you the option of personalising your degree with a host of minors and electives. Challenge yourself and go beyond the boundaries of your discipline to discover new courses that will open unparalleled opportunities in the professional world. Be mentored by world-renowned professors, learn alongside talented peers, discover the advantages of overseas exchange and benefit from our extensive network of academic and industry partnerships to be transformed into a truly global citizen.\n\nType of programme\nWhat programme are you interested in?\nUndergraduate\nGraduate\nContinuing Education\nWhat programme are you interested in?\nWhat is your interest(s)?\nGo\nUndergraduate\nGraduate\nContinuing Education & Training\nColleges & Schools\n\nExplore the strengths of each school and select a programme that best matches your interests and goals\n\nLife at NTU\n\nBe part of an enriching journey as you learn, live and play on one of the world’s most beautiful campuses', 'droped': ''}, {'kept': "NTU ranks among the global top 30 universities\n\n1\nst\n\nin the world for Artificial Intelligence\n\n4\nth\n\nTimes Higher Education (THE) Asia University Rankings 2026\n\n12\nth\n\nQS World University Rankings (WUR) 2026\nView more rankings\nExplore programmes\n\nChoose from more than 200 programme combinations and 6 types of degrees – all of which integrate interdisciplinary knowledge, practical experience and the transferable skills necessary to succeed in tomorrow’s workplace.\n\nFind your programme\nSubject area or programme name\nSubmit\nFeatured programmes\nPrevious\nCN Yang Scholars Programme\n\nA multidisciplinary programme that combines science, technology, engineering and mathematics with a focus on innovation and scientific communications for future leaders at the interface of science and engineering. Benefits include overseas learning trip, research attachment and overseas research project.\n\nLKCMedicine’s innovative MBBS Programme\n\nA five-year Bachelor of Medicine and Bachelor of Surgery (MBBS) programme designed for future-ready medical professionals who are discerning and confident users of technology while delivering compassionate, patient-centred care. Benefits include early patient contact, a 6-week overseas elective and an AI-powered anatomy tutor.\n\nNBS Global Leaders Programme\n\nA ‘supercharged’ business education that lays the foundation for an impactful global career. Benefits include a year at a top business school like UC Berkeley’s Haas School of Business, curated industry workshops and a structured six-month mentorship programme with top executives.\n\nNTU-NIE Teaching Scholars Programme\n\nA premier programme that balances content mastery and pedagogical expertise with exposure to diverse educational experiences to train well-rounded, passionate educators who inspire and lead the next generation. Benefits include dedicated academic advisors and opportunities to pursue master’s level courses.\n\nNTU-University Scholars Programme\n\nA multidisciplinary programme for aspiring global changemakers, independent thinkers and empathetic leaders, focused on developing creative and analytical thinking skills, nurturing international perspectives. Benefits include small discussion-based seminars with top faculty, fieldwork opportunities in unique destinations and a semester abroad.\n\nRenaissance Engineering Programme\n\nA fully residential programme bridging engineering, business and the humanities for future leaders with an entrepreneurial spirit who are adept at leading interdisciplinary teams. Benefits include a year at a partner university and a professional attachment in professional attachment in Singapore or overseas.\n\nTuring AI Scholars Programme\n\nA prestigious programme that nurtures the next generation of AI talent through a rigorous curriculum, research and innovation, equipping students to shape the future of AI and address real-world challenges. The programme features exclusive masterclasses by world-renowned AI researchers and practitioners, one-on-one mentoring from leading AI specialists, overseas study and internships, and an accelerated pathway to a master's degree.\n\nNext\n12345\nAcademic Pathways\nFrom business and engineering to medicine, science, computing, humanities and education, each of our colleges and schools offers a distinct academic home, and the freedom to learn across them.\nNTU Honours College\nCollege of Computing and Data Science\nCollege of Engineering\nCollege of Humanities, Arts and Social Sciences\nCollege of Science\nLee Kong Chian School of Medicine\nNanyang Business School\nNational Institute of Education\nWhy NTU\n\nWe offer a education that combines technology and human creativity, broadens your horizon through global exchanges and industry exposure, and encourages you to think across fields, gain practical skills and push boundaries. Be future-ready today.\n\nVibrant Campus Life\nInternational Exposure\nCurriculum flexibility\nScholarships\nFuture-ready Graduates\n“\n\nMy learning journey has been nothing short of enriching. The dynamic programme opened doors for me to gain valuable hands-on experiences while the wide selection of Broadening and Deepening Electives (BDEs) let me explore interests outside my curriculum. My presidency in the Robotics Club has also allowed me to meet peers who share similar passions while honing my leadership skills.\n\nSTELLA CHUA ZHI YUN\n\nMechanical Engineering, Year 4\n\nAcademic Excellence\nFunding your education\nWe believe our students achieve their fullest potential when they don’t have to worry about finances. Find out how we support you.\nTuition Fees and Grants\nFinancial Aid\nScholarships and Awards\nOur NTU Stories\n\nRead up on our latest news, innovative breakthroughs, research discoveries, and the people behind them.\n\nRESEARCH, INNOVATION & ENTREPRENEURSHIP\nThe Hip (Hop) Researcher\n\nScientist by day, breaker for life: NTU's Dr GC Phan on hip hop culture, the Olympics, and why science and art have more in common than you'd think.\n\nCN YANG SCHOLARS PROGRAMME\nPursuing his passion for research at institutions across the world\n\nCNYSP has offered Chester multiple opportunities to conduct research in Singapore and beyond. Follow his journey to research institutions across the world including a five-month exchange programme at Queen’s University in Kingston, Ontario in Canada\n\nRENAISSANCE ENGINEERING PROGRAMME\nA rocking star at Berkeley\n\nFollow NTU REP student Sarah Wong at UC Berkeley as she takes on rigorous academics, new cultures, and self-driven growth shaped by passion, resilience and holistic learning\n\nNBS GLOBAL LEADERS PROGRAMME\nHer passport to green business\n\nFirst-year student Rajvi Sapre is building business savvy and expanding her horizons with the NBS Global Leaders Programme\n\nCURRICULUM FLEXIBILITY / INTERDISCIPLINARY LEARNING\nMaking a case for environmental justice\n\nNTU Environmental Earth Systems Science and Public Policy double major student Terese Teoh is passionate about environmental justice, combining science and policy to develop solutions", 'droped': ' that protect vulnerable communities and the planet.\n\nRead more NTU stories'}, {'kept': "Applying to NTU\n\nStart your journey today!\n\nAt NTU, we consider more than grades when evaluating your application. We look for potential – the potential to flourish in our interdisciplinary learning environment, where it is not just about absorbing new knowledge and theories, but about applying that knowledge to real-world problems in laboratories, through internship experiences and via overseas exchanges.\n\nHow to apply\n\nApplying to NTU takes four steps. Once you've submitted, you can log in to Check Status at any time to update your application or track its progress. See our step-by-step guide to applying.\n\nSTEP 01\n\nSelect the applicable application portal\n\nSTEP 02\n\nComplete the online form\n\nSTEP 03\n\nPay the application fee\n\nSTEP 04\n\nSubmit your supporting documents\n\nImportant dates\n\nThe start of our admissions cycle depends on your high school qualification and can be as early as the day that you receive your results. We have tailored application windows for each high school qualification and we generally start sending offers from March. Check our important dates for the latest information. If you intend to apply for the MBBS programme, please note that you must register for and take the University Clinical Aptitude Test (UCAT) within 12 months prior to admission.\n\nCURRENT AND UPCOMING APPLICATION WINDOWS\n\nComing up:\n\n15 October 2026 Application for AY2027 opens for students with international qualifications (including IB Diploma)\n01 December 2026 Application for AY2027 opens for students with NUS High School Diploma\n\nGeneral admission requirements\nSelect your qualification to see what you need to apply. See general admission requirements for more details.\n\nSingapore GCE A Levels\nPolytechnic Diploma or equivalent\nInternational Baccalaureate\nNUS High School Diploma\nInternational qualifications\nStart your journey now, via our dedicated portals:\nSingapore GCE A Levels\n\nApplication window:\nA-level result release day to 19 March 2027\n\nPolytechnic diploma or equivalent\n\nApplication window:\n1 February to\n21 February 2027\n\nIB Diploma\n\nApplication window:\n15 October 2026 to\n19 March 2027\n\nNUS High School Diploma\n\nApplication window:\n1 December 2026 to\n20 January 2027\n\nInternational qualifications\nApplication window:\n15 October to 19 March 2027\n(Depending on the specific international qualifications)\nOther admissions pathways\nIf you have commenced studies at another university, you may apply through our standard application process and be considered for admission to the first year of study.\nIf you have an outstanding talent, you can apply via our aptitude-based admissions pathway.\nIf you wish to apply to our part-time programme, you must be at least 21 years old.\nIf you are a Singapore Citizen or Singapore Permanent Resident who is a working adult, you may apply through the Adult Learners Scheme.\nSpecial medical conditions to note\nPlease check the special medical conditions before starting your application, as they may impact your eligibility for certain programmes.\nFAQs\n\nIf you have any more questions, you can refer to our FAQs or get in touch with our admissions team via contact us.\n\nFAQs\nAdvisory\n\nThe Office of Admissions does not engage any 3rd-party agent, organisation or company to represent the University or work with any 3rd-party agent, organisation or company to enrol full-time and part-time undergraduate students. All undergraduate admission-related correspondence, notifications and emails are only sent by authorised personnel from the Office of Admissions.", 'droped': ''}, {'kept': 'General admission requirements\nApplying to NTU with following qualifications\nExpand all\nSingapore-Cambridge GCE A Levels\nDiploma from a local polytechnic or equivalent\nInternational Baccalaureate diploma\nDiploma from NUS High School\nInternational qualifications\nFAQs\n\nIf you have any more questions, you can refer to our FAQs or get in touch with our admissions team via contact us.\n\nFAQs\nRESOURCES\n\nApplication Process\nImportant dates\nGeneral Admission Requirements\nTransfer applications\nAptitude-based applications\nPart-time programmes\nFor adult learners\nFAQs about Admissions', 'droped': ''}, {'kept': "How to apply\nEverything you need to submit your application and how to follow up once you're done.\nExpand all\nSTEP 1: Select the right application portal\nSTEP 2: Submit the online application form\nSTEP 3: Pay the application fee\nSTEP 4: Submit your supporting documents\nChecking your status\nTo check the status of your application or complete any of the steps above, click on the relevant check status portal below:\nSingapore-Cambridge GCE A Levels\nPolytechnic Diploma or equivalent\nIB Diploma\nNUS High School Diploma\nInternational qualifications\n\nFrom there, you can head to the application status menu to:\n\nPay your application fee.\nComplete your Criminal Records Declaration.\nAccess the checklist of required supporting documents.\nCheck whether your payment has gone through and your documents are uploaded.\nMake changes to your programme choices before the application closing date.\n\nCheck your contact information. If you need to update your particulars and are unable to make the changes via the Application Status portal, please contact us via our enquiry form (quoting your application number).\nUpdate or complete the aptitude-based admissions section, if applicable.\nApply for scholarships (applicable only to applicants opting for subsidised tuition fees). Ensure that your application is submitted before the application closing date.\nIf your first choice is the MBBS programme, complete your application with your UCAT number, personal statement and two online referee reports.\nNote: The online referee report is in question-and-answer format and applicants are to forward the instructions to their referees to complete the submission online no later than 3 working days after the application closing dates. One of the referees must be the civic tutor/form teacher. Shortlisted applications will be invited to attend the Multiple Mini-Interviews (MMI) in April.\nIf one of your choices is the Renaissance Engineering Programme, please complete your application with a personal statement and one online reference report.\nIf one of your choices is Arts (Academic Discipline & Education) or Science (Academic Discipline & Education), submit the online application for teacher form to the Ministry of Education.\nIf one of your choices is the Art, Design & Media (ADM) programme, it is compulsory to submit the ADM portfolio for admission assessment.\nCheck your application outcome.\nFAQs\n\nIf you have more questions, you can refer to our FAQs or get in touch with our admissions team via contact us.\n\nFAQs\nRESOURCES\n\nApplication Process\nImportant dates\nGeneral Admission Requirements\nTransfer applications\nAptitude-based applications\nPart-time programmes\nFor adult learners\nFAQ about admissions", 'droped': ''}, {'kept': 'Funding your education\n\nUnderstanding the costs and knowing there’s support\n\nA university education can be costly. We are dedicated to ensuring our programmes remain accessible and inclusive. To enable you to realise your fullest potential, we offer an extensive range of scholarships and awards. In addition, we provide financial assistance schemes to help you with tuition fees and personal expenses.\n\nTuition fees and grants\n\nNTU’s tuition fees are heavily subsidised by the Ministry of Education. The tuition grant, offered to all eligible full-time undergraduate students, helps to manage the costs of a university education in Singapore.\n\nSingaporeans\nAutomatically awarded a tuition grant\nBond-free, except for students studying medicine\n\nPermanent Residents and International Students\nOption to apply for a tuition grant in the online application where one is required to sign a Tuition Grant Agreement and commit to working in a Singapore registered company for 3 years upon graduation.\nFor more information\nTuition fees and Grants\nFinancial Aid\nScholarships and Awards\nFinancial Planner', 'droped': ''}, {'kept': "How to apply\nEverything you need to submit your application and how to follow up once you're done.\nExpand all\nSTEP 1: Select the right application portal\nSTEP 2: Submit the online application form\nSTEP 3: Pay the application fee\nSTEP 4: Submit your supporting documents\nChecking your status\nTo check the status of your application or complete any of the steps above, click on the relevant check status portal below:\nSingapore-Cambridge GCE A Levels\nPolytechnic Diploma or equivalent\nIB Diploma\nNUS High School Diploma\nInternational qualifications\n\nFrom there, you can head to the application status menu to:\n\nPay your application fee.\nComplete your Criminal Records Declaration.\nAccess the checklist of required supporting documents.\nCheck whether your payment has gone through and your documents are uploaded.\nMake changes to your programme choices before the application closing date.\n\nCheck your contact information. If you need to update your particulars and are unable to make the changes via the Application Status portal, please contact us via our enquiry form (quoting your application number).\nUpdate or complete the aptitude-based admissions section, if applicable.\nApply for scholarships (applicable only to applicants opting for subsidised tuition fees). Ensure that your application is submitted before the application closing date.\nIf your first choice is the MBBS programme, complete your application with your UCAT number, personal statement and two online referee reports.\nNote: The online referee report is in question-and-answer format and applicants are to forward the instructions to their referees to complete the submission online no later than 3 working days after the application closing dates. One of the referees must be the civic tutor/form teacher. Shortlisted applications will be invited to attend the Multiple Mini-Interviews (MMI) in April.\nIf one of your choices is the Renaissance Engineering Programme, please complete your application with a personal statement and one online reference report.\nIf one of your choices is Arts (Academic Discipline & Education) or Science (Academic Discipline & Education), submit the online application for teacher form to the Ministry of Education.\nIf one of your choices is the Art, Design & Media (ADM) programme, it is compulsory to submit the ADM portfolio for admission assessment.\nCheck your application outcome.\nFAQs\n\nIf you have more questions, you can refer to our FAQs or get in touch with our admissions team via contact us.\n\nFAQs\nRESOURCES\n\nApplication Process\nImportant dates\nGeneral Admission Requirements\nTransfer applications\nAptitude-based applications\nPart-time programmes\nFor adult learners\nFAQ about admissions", 'droped': ''}, {'kept': "How to apply\nEverything you need to submit your application and how to follow up once you're done.\nExpand all\nSTEP 1: Select the right application portal\nSTEP 2: Submit the online application form\nSTEP 3: Pay the application fee\nSTEP 4: Submit your supporting documents\nChecking your status\nTo check the status of your application or complete any of the steps above, click on the relevant check status portal below:\nSingapore-Cambridge GCE A Levels\nPolytechnic Diploma or equivalent\nIB Diploma\nNUS High School Diploma\nInternational qualifications\n\nFrom there, you can head to the application status menu to:\n\nPay your application fee.\nComplete your Criminal Records Declaration.\nAccess the checklist of required supporting documents.\nCheck whether your payment has gone through and your documents are uploaded.\nMake changes to your programme choices before the application closing date.\n\nCheck your contact information. If you need to update your particulars and are unable to make the changes via the Application Status portal, please contact us via our enquiry form (quoting your application number).\nUpdate or complete the aptitude-based admissions section, if applicable.\nApply for scholarships (applicable only to applicants opting for subsidised tuition fees). Ensure that your application is submitted before the application closing date.\nIf your first choice is the MBBS programme, complete your application with your UCAT number, personal statement and two online referee reports.\nNote: The online referee report is in question-and-answer format and applicants are to forward the instructions to their referees to complete the submission online no later than 3 working days after the application closing dates. One of the referees must be the civic tutor/form teacher. Shortlisted applications will be invited to attend the Multiple Mini-Interviews (MMI) in April.\nIf one of your choices is the Renaissance Engineering Programme, please complete your application with a personal statement and one online reference report.\nIf one of your choices is Arts (Academic Discipline & Education) or Science (Academic Discipline & Education), submit the online application for teacher form to the Ministry of Education.\nIf one of your choices is the Art, Design & Media (ADM) programme, it is compulsory to submit the ADM portfolio for admission assessment.\nCheck your application outcome.\nFAQs\n\nIf you have more questions, you can refer to our FAQs or get in touch with our admissions team via contact us.\n\nFAQs\nRESOURCES\n\nApplication Process\nImportant dates\nGeneral Admission Requirements\nTransfer applications\nAptitude-based applications\nPart-time programmes\nFor adult learners\nFAQ about admissions", 'droped': ''}, {'kept': 'Indicative grade profiles (IGPs), polytechnic GPAs and programme places\n\nKnowing what we look for in our applicants is an important factor when deciding on which programme to study. Like every university in Singapore, we have our own admission criteria and applicants need to be aware that the criteria may vary from programme to programme, and from year to year.\n\nTo help you make an informed choice, we have put together some indicative cut-off points in the form of an admission grade profile for easy reference. The programmes marked with an asterisk (*) will require additional assessments such as interviews, selection tests, and/or portfolios.\n\nExpand all\nFor Singapore-Cambridge GCE A Level applicants\nFor polytechnic diploma applicants\nTotal number of programme places taken up\nFAQs\n\nIf you have more questions, you can refer to our FAQs or get in touch with our admissions team via contact us.\n\nFAQs\nRESOURCES\n\nImportant dates\nFor returning National Servicemen\nIndicative Grade Profile\nBrochures\nFAQs', 'droped': ''}, {'kept': 'Empowering students to thrive in the age of AI\n12\nAll Achievements Announcements Education Research\nNTU rises to rank 28th in latest Times Higher Education World University Rankings\nSoftware to track carbon-capturing rocks\nGlobal experts gather at NTU to rethink the role of AI in medicine\nThe real reason we don’t go out for Friday dinner and drinks with friends any more: Opinion\nNTU scientists develop non-toxic ‘light-activated’ compound for safer 3D printing\nHostility in online heatwave discussions show signs of contagion, NTU Singapore-led study suggests\nLoad More\nUpcoming events\nEngage with us', 'droped': ''}, {'kept': 'Get ready for an education experience like no other. With a diverse list of programmes to choose from, pick one that best suits your interests. Our broad based curriculum gives you the option of personalising your degree with a host of minors and electives. Challenge yourself and go beyond the boundaries of your discipline to discover new courses that will open unparalleled opportunities in the professional world. Be mentored by world-renowned professors, learn alongside talented peers, discover the advantages of overseas exchange and benefit from our extensive network of academic and industry partnerships to be transformed into a truly global citizen.\n\nType of programme\nWhat programme are you interested in?\nUndergraduate\nGraduate\nContinuing Education\nWhat programme are you interested in?\nWhat is your interest(s)?\nGo\nUndergraduate\nGraduate\nContinuing Education & Training\nColleges & Schools\n\nExplore the strengths of each school and select a programme that best matches your interests and goals\n\nLife at NTU\n\nBe part of an enriching journey as you learn, live and play on one of the world’s most beautiful campuses', 'droped': ''}, {'kept': "NTU ranks among the global top 30 universities\n\n1\nst\n\nin the world for Artificial Intelligence\n\n4\nth\n\nTimes Higher Education (THE) Asia University Rankings 2026\n\n12\nth\n\nQS World University Rankings (WUR) 2026\nView more rankings\nExplore programmes\n\nChoose from more than 200 programme combinations and 6 types of degrees – all of which integrate interdisciplinary knowledge, practical experience and the transferable skills necessary to succeed in tomorrow’s workplace.\n\nFind your programme\nSubject area or programme name\nSubmit\nFeatured programmes\nPrevious\nCN Yang Scholars Programme\n\nA multidisciplinary programme that combines science, technology, engineering and mathematics with a focus on innovation and scientific communications for future leaders at the interface of science and engineering. Benefits include overseas learning trip, research attachment and overseas research project.\n\nLKCMedicine’s innovative MBBS Programme\n\nA five-year Bachelor of Medicine and Bachelor of Surgery (MBBS) programme designed for future-ready medical professionals who are discerning and confident users of technology while delivering compassionate, patient-centred care. Benefits include early patient contact, a 6-week overseas elective and an AI-powered anatomy tutor.\n\nNBS Global Leaders Programme\n\nA ‘supercharged’ business education that lays the foundation for an impactful global career. Benefits include a year at a top business school like UC Berkeley’s Haas School of Business, curated industry workshops and a structured six-month mentorship programme with top executives.\n\nNTU-NIE Teaching Scholars Programme\n\nA premier programme that balances content mastery and pedagogical expertise with exposure to diverse educational experiences to train well-rounded, passionate educators who inspire and lead the next generation. Benefits include dedicated academic advisors and opportunities to pursue master’s level courses.\n\nNTU-University Scholars Programme\n\nA multidisciplinary programme for aspiring global changemakers, independent thinkers and empathetic leaders, focused on developing creative and analytical thinking skills, nurturing international perspectives. Benefits include small discussion-based seminars with top faculty, fieldwork opportunities in unique destinations and a semester abroad.\n\nRenaissance Engineering Programme\n\nA fully residential programme bridging engineering, business and the humanities for future leaders with an entrepreneurial spirit who are adept at leading interdisciplinary teams. Benefits include a year at a partner university and a professional attachment in professional attachment in Singapore or overseas.\n\nTuring AI Scholars Programme\n\nA prestigious programme that nurtures the next generation of AI talent through a rigorous curriculum, research and innovation, equipping students to shape the future of AI and address real-world challenges. The programme features exclusive masterclasses by world-renowned AI researchers and practitioners, one-on-one mentoring from leading AI specialists, overseas study and internships, and an accelerated pathway to a master's degree.\n\nNext\n12345\nAcademic Pathways\nFrom business and engineering to medicine, science, computing, humanities and education, each of our colleges and schools offers a distinct academic home, and the freedom to learn across them.\nNTU Honours College\nCollege of Computing and Data Science\nCollege of Engineering\nCollege of Humanities, Arts and Social Sciences\nCollege of Science\nLee Kong Chian School of Medicine\nNanyang Business School\nNational Institute of Education\nWhy NTU\n\nWe offer a education that combines technology and human creativity, broadens your horizon through global exchanges and industry exposure, and encourages you to think across fields, gain practical skills and push boundaries. Be future-ready today.\n\nVibrant Campus Life\nInternational Exposure\nCurriculum flexibility\nScholarships\nFuture-ready Graduates\n“\n\nMy learning journey has been nothing short of enriching. The dynamic programme opened doors for me to gain valuable hands-on experiences while the wide selection of Broadening and Deepening Electives (BDEs) let me explore interests outside my curriculum. My presidency in the Robotics Club has also allowed me to meet peers who share similar passions while honing my leadership skills.\n\nSTELLA CHUA ZHI YUN\n\nMechanical Engineering, Year 4\n\nAcademic Excellence\nFunding your education\nWe believe our students achieve their fullest potential when they don’t have to worry about finances. Find out how we support you.\nTuition Fees and Grants\nFinancial Aid\nScholarships and Awards\nOur NTU Stories\n\nRead up on our latest news, innovative breakthroughs, research discoveries, and the people behind them.\n\nRESEARCH, INNOVATION & ENTREPRENEURSHIP\nThe Hip (Hop) Researcher\n\nScientist by day, breaker for life: NTU's Dr GC Phan on hip hop culture, the Olympics, and why science and art have more in common than you'd think.\n\nCN YANG SCHOLARS PROGRAMME\nPursuing his passion for research at institutions across the world\n\nCNYSP has offered Chester multiple opportunities to conduct research in Singapore and beyond. Follow his journey to research institutions across the world including a five-month exchange programme at Queen’s University in Kingston, Ontario in Canada\n\nRENAISSANCE ENGINEERING PROGRAMME\nA rocking star at Berkeley\n\nFollow NTU REP student Sarah Wong at UC Berkeley as she takes on rigorous academics, new cultures, and self-driven growth shaped by passion, resilience and holistic learning\n\nNBS GLOBAL LEADERS PROGRAMME\nHer passport to green business\n\nFirst-year student Rajvi Sapre is building business savvy and expanding her horizons with the NBS Global Leaders Programme\n\nCURRICULUM FLEXIBILITY / INTERDISCIPLINARY LEARNING\nMaking a case for environmental justice\n\nNTU Environmental Earth Systems Science and Public Policy double major student Terese Teoh is passionate about environmental justice, combining science and policy to develop solutions", 'droped': ' that protect vulnerable communities and the planet.\n\nRead more NTU stories'}, {'kept': 'We’re here for you\n\nWe are dedicated to ensuring that a university education remains accessible and inclusive, no matter your personal circumstances. We have a range of assistance schemes so that 100% of every student’s demonstrated financial need is met.\n\nThese include loans, bursaries and subsidies to cover tuition fees, living costs and miscellaneous expenses. As everyone’s personal circumstances are different, we encourage you to reach out to our Associate Chair (Students) to learn more about the financial aid options available, or the Financial Aid Office for clarification on the various financial aid schemes and the application processes. In addition, as part of our commitment to affordability, we have introduced two unique aid schemes:\n\nSpotlight: Two aid schemes unique to NTU\nNTU enhanced financial aid scheme: 100% tuition fee coverage\n\nWe have created a unique scheme to support Singaporean undergraduates studying full-time whose household income places them in the two lowest income brackets. If your household income is no more than S$1,375 per capita, we will ensure 100% of your tuition fees is covered. In addition, if you are in the lowest income tier, we will offer you an additional S$3,000 living allowance. Click here to read more.\n\nS$10,000 NTU Opportunity Grant for non-academic activities\n\nThe NTU Opportunity Grant enables more than 400 freshmen from high-need families to pursue opportunities for community, leadership and personal growth every year. Through the grant, we provide up to S$10,000 to fund non-academic activities like overseas exchanges or campus stays.\n\nImportant application dates\nApr\n15\n–\nJul\n31\n\nBursaries\n(AY26/27)\n\nOct\n14\n–\nNov\n18\n\nMendaki TTFS\n(AY26/27, Sem 2)\n\nNov\n01\n–\nDec\n31\n\nPSEA/CPF Education Loan Scheme\n(AY26/27, Sem 2)\n\nOverview of financial assistance schemes for students pursuing a full-time programme\nCitizenship Tuition fee Living allowance Overseas exchange/internships Miscellaneous\nSingaporeans and Permanent Residents\nHigher Education Student Loan (HESL)\nCentral Provident Fund (CPF) Education Loan Scheme\nTuition Fee Loan Scheme\nMOE Study Loan\nMendaki Tertiary Tuition Fee Subsidy (TTFS)\nPost Secondary Education Account (PSEA)\nSkillsFuture Credit\n\nBursaries\nMOE Study Loan\nHigher Education Student Loan (HESL)\n\nOverseas Study / Exchange / Attachment Programme\nNTU Opportunity Grant\n\nStudent Loan (Laptop/Mobile Phone)\nEmergency Grant and Urgent Needs\n\nInternational students\nHigher Education Student Loan (HESL)\nTuition Fee Loan Scheme\nMOE Study Loan\n\nMOE Study Loan\nBursaries\n\nOverseas Study / Exchange / Attachment Programme\n\nStudent Loan (Laptop/Mobile Phone)\nEmergency Grant and Urgent Needs\nOverview of financial assistance schemes for students pursuing a part-time programme\nCitizenship Tuition fee Living allowance\nSingaporeans\nHigher Education Student Loan (HESL)\nTuition Fee Loan Scheme\nMOE Study Loan\nPost Secondary Education Account (PSEA)\nSkillsFuture Credit\n\nBursaries\n\nWhich financial loan is suitable for you?\n\nLearn the basics of loans with this guide.\n\nRESOURCES\n\nTuition fees & grants\nFinancial aid\nFinancial planner', 'droped': ''}, {'kept': "Tuition fees and grants\n\nAs a full-time undergraduate student, you have to pay tuition and miscellaneous fees for Semesters 1 and 2 of each academic year. These fees are payable as long as you’re actively enrolled and have not applied for a leave of absence. Miscellaneous fees help to meet part of the costs of providing insurance, student programmes and amenities, IT services and academic-related services that are not covered by the tuition fee.\n\nFor full-time undergraduate programmes, the fees are fixed for your entire candidature under a cohort-based system. For detailed guidelines on tuition fees, please click here.\n\nTo support students, Singapore’s Ministry of Education provides tuition grants that cover a substantial portion of tuition fees to eligible students.\n\nTuition fees for Academic Year 2026/2027\n\nProgramme of Study Subsidised Students Non-Subsidised Students2\n(not receiving tuition grant)\n(inclusive of GST)\nSingapore Citizens1 Singapore Permanent Residents1 ASEAN IS2,3\n(inclusive of GST) All Other IS2\n(inclusive of GST)\nLab Based Non-Lab Based\nAll Programmes\n(except for those listed below) $ 8,300 $ 11,600 $ 18,050 $ 21,400 $ 40,600 $ 36,350\n\nAccountancy\nAccountancy (Sustainability Management and Analytics)\nBusiness\nAccountancy & Business\nBusiness & Computing\nBusiness & Computer Engineering\n$ 9,500 $ 13,300 $ 20,700 $ 21,800 $ 45,600\nMedicine $ 36,100 $ 51,850 $ 80,850 $ 91,250 Not Applicable\nRenaissance Engineering Programme $ 13,500 $ 20,100 $ 31,000 $ 32,000 Not Applicable\n\nAmounts quoted are exclusive of GST. The GST on the tuition fee is subsidised by the Ministry of Education (MOE) for these students.\nFor ASEAN IS and all other international students on subsidised tuition fees and students of all nationalities on non-subsidised tuition fees, the fee amounts quoted are inclusive of 9% GST. GST on the tuition fee is to be borne by students.\nThe Association of Southeast Asian Nations (ASEAN) consists of the following Member States: Brunei Darussalam; Cambodia; Indonesia; Lao PDR; Malaysia; Myanmar; Philippines; Singapore; Thailand; Timor-Leste; Vietnam. For more information, please refer to https://asean.org/member-states\n\nFor more details, view Miscellaneous Fees AY2026-27.\n\nOther tuition fee information\nExpand all\nTuition fees for earlier cohorts\nTuition fees payable beyond normal programme duration (Overstayer rate)\nGuidelines on tuition fees\nFees for part-time programmes\nFee per AU (S$) (GST inclusive)\nFee per AU (S$) Subsidised Students Non-Subsidised Students²\nSingapore Citizens (SC)¹\n(after MOE subsidy) Singapore Permanent Residents (SPR)\n(after MOE subsidy)\nAY2026\n(except new programme BTech) $220.18 $425.10 $1,121.61\nAY2025\n(except new programme BTech) $220.18 $425.10 $1,068.20\nAY2024\n(except new programme BTech) $220.18 $425.10 $1,016.97\nAY2021 to AY2023 $220.18 $425.10 $924.32\nAY2015 to AY2020 $220.18 $425.10 $632.20\nSingapore Citizens (SC)¹\n(after MOE subsidy) Singapore Permanent Residents (SPR)\n(after MOE subsidy) Non-Subsidised Students²\n<40\nyears old ≥40\nyears old\nBachelor of Technology\n(BTech) in Computing $246.34 $98.54 $689.97 $1,602.30\n\nThe estimated tuition fees for the entire duration of the degree programme are calculated by taking the: [No. of Academic Units (AU) required to graduate from the part-time degree programme of your choice] X (multiplied by) [Fees per Academic Unit (AU) where applicable according to SC/SPR/IS]\n\nFor more details, view Miscellaneous Fees AY2026-2027 (Part Time)\n\nMOE Subsidy\n\nSCs and SPRs undergraduates pursuing part-time programmes who meet the following criteria are eligible for the MOE subsidy:\n\nMust not have previously received a government-subsidised/sponsorship for an undergraduate degree or higher qualification (local or overseas), from SUSS/NUS/ NTU/SMU/SUTD/SIT or from an overseas university funded by government scholarship/bursary and\nBe at least 21 years of age;\nHave 2 years of full-time work experience or have fully discharge their full-time NS or currently employed on a full-time basis (excluding NS service)1\n\n1In line with MOM's definition last revised on 1 Jan 2009, a full-time employee is one who works for more than 35 hours a week under contract of service with an employer.\n\nClick here for a list of frequently asked questions regarding MOE Subsidy for Part-Time Undergraduate Degree Programmes.\n\nTuition Grants\n\nSingapore’s Ministry of Education (MOE) provides a tuition grant that covers a substantial portion of the full tuition fees to eligible students.\n\nIf you are eligible, you will only pay the subsidised tuition fee.\n\nExpand all\nWho is eligible and what are the terms of the grant\nHow to apply\nBefore registration\nHow to register\nFAQs\n\nIf you have any other questions, you can refer to our FAQs, or get in touch with our admissions team via contact us.\n\nFAQs\nRESOURCES\n\nTuition fees & grants\nFinancial aid\nFinancial planner", 'droped': ''}, {'kept': 'Empowering students to thrive in the age of AI\n12\nAll Achievements Announcements Education Research\nNTU rises to rank 28th in latest Times Higher Education World University Rankings\nSoftware to track carbon-capturing rocks\nGlobal experts gather at NTU to rethink the role of AI in medicine\nThe real reason we don’t go out for Friday dinner and drinks with friends any more: Opinion\nNTU scientists develop non-toxic ‘light-activated’ compound for safer 3D printing\nHostility in online heatwave discussions show signs of contagion, NTU Singapore-led study suggests\nLoad More\nUpcoming events\nEngage with us', 'droped': ''}, {'kept': 'Empowering students to thrive in the age of AI\n12\nAll Achievements Announcements Education Research\nNTU rises to rank 28th in latest Times Higher Education World University Rankings\nSoftware to track carbon-capturing rocks\nGlobal experts gather at NTU to rethink the role of AI in medicine\nThe real reason we don’t go out for Friday dinner and drinks with friends any more: Opinion\nNTU scientists develop non-toxic ‘light-activated’ compound for safer 3D printing\nHostility in online heatwave discussions show signs of contagion, NTU Singapore-led study suggests\nLoad More\nUpcoming events\nEngage with us', 'droped': ''}, {'kept': 'Empowering students to thrive in the age of AI\n12\nAll Achievements Announcements Education Research\nNTU rises to rank 28th in latest Times Higher Education World University Rankings\nSoftware to track carbon-capturing rocks\nGlobal experts gather at NTU to rethink the role of AI in medicine\nThe real reason we don’t go out for Friday dinner and drinks with friends any more: Opinion\nNTU scientists develop non-toxic ‘light-activated’ compound for safer 3D printing\nHostility in online heatwave discussions show signs of contagion, NTU Singapore-led study suggests\nLoad More\nUpcoming events\nEngage with us', 'droped': ''}, {'kept': "About Nanyang Technological University, Singapore\n\nNanyang Technological University, Singapore (NTU Singapore) is a premier technological university that develops leaders and creates societal impact through education, research, and service. Ranked amongst the world’s top universities, NTU has 40,700 undergraduate and postgraduate students in the Business, Computing & Data Science, Engineering, Humanities, Arts, & Social Sciences, Medicine, Science, and Graduate colleges.\n\nNTU is also home to world-renowned autonomous institutes – the National Institute of Education and S Rajaratnam School of International Studies – and various leading research centres such as the Earth Observatory of Singapore, Nanyang Environment & Water Research Institute, Energy Research Institute at NTU, and Singapore Centre for Environmental Life Sciences Engineering.\n\nThe University aspires to shape an AI-enabled future. By bringing together global talent across disciplines and combining technology with human creativity, NTU nurtures AI-ready graduates, drives breakthrough discoveries, and forges partnerships that tackle the challenges of our time.\n\nThe Chancellery\nBoard of Trustees\nUniversity Leadership\nOur History\nFacts & Figures\nAnnual Report\nNTU2030\n\nVision: A great global university founded on science and technology.\n\nMission: To nurture leaders and create societal impact through education, research, and service.\n\nNTU2030 – A Vision for our Future\n\nNTU2030 aims to transform education, accelerate discovery, and create global impact through a shared commitment to excellence, agility, and continuous reinvention. It rests on four strategic pillars - Talent, Education, Research, Innovation & Enterprise, and Global Impact - which guide the University’s efforts to address the evolving needs of society.\n\nDownload PDF\n\nWho We Are\n\nWe are problem solvers. We draw talent from East and West and break down walls between disciplines. We shape the future by combining technology and human creativity.\n\nDriven by a startup mentality, we are both agile and inventive. We take pride in tackling the toughest challenges in our society.\n\nWe are NTU Singapore, a technological university rooted in Asia, improving lives across the world.\n\n------------------------------\n\nEquality, Diversity and Inclusion at NTU\n\nNTU believes in building an inclusive campus for its students, staff and faculty where diversity is respected. We strive to create diverse and inclusive environments to achieve a vibrant campus for education and a welcoming workplace for people from all backgrounds.\n\n------------------------------\n\n------------------------------\n\nOneNTU Core Values\n\nNTU has a diverse community of students, employees and alumni with multiple backgrounds and expertise.\n\nThe OneNTU core values serve as the compass for all of us at the University, guiding our daily actions and decisions:\n\nWe place INTEGRITY at the foundation of everything we do.\nWe regard ourselves and others with RESPECT.\nWe CARE deeply for one another and for our Earth.\nWe value close PARTNERSHIP, making a positive IMPACT in the SERVICE of humanity.\nWe are OneNTU, thriving together.\n\n------------------------------\n\n40,700 students\n\n___________________________________________________\n\n331,000 alumni\n\nbased in 174 countries\n\n___________________________________________________\n\n8,000\nfaculty, researchers\nand staff from\n\n73 countries\n\nSmart Campus\n\nDiscover how next-generation technologies are transforming NTU\n\nNTU Global\n\nJoin our growing network of partners to create global impact\n\nIndustry Partnerships\n\nDevelop collaborations that accelerate innovation\n\nWork at NTU\n\nNTU Singapore is at the crossroads of one of the most dynamic and diverse regions in the world today. The NTU community is a vibrant mix of more than 100 nationalities comprising globally acclaimed faculty, staff and students. NTU’s growth and success is owed to its people who work to advance the university’s mission.\n\nAdvance your career with a world-class university.\n\nJoin us\nDiscover NTU\n\nExplore the stunning architecture of iconic campus landmarks such as Wee Cho Yaw Plaza, the UOB Innovation Hub, The Wave, The Arc and the School of Art, Design and Media building or be up close with nature in the sprawling Yunnan Garden.\n\nVisit NTU\n\nGetting to NTU by car, by MRT, by bus or even by NTU's own shuttle bus service.", 'droped': ''}]
+            
+        navigation reasoning ===============================
+        
+            We need to start at the given URL: https://www.ntu.edu.sg/. We'll call scanAndExtract.. function response: [Extraction Summary on /]
+Newly saved on this page (3 field(s)):
+  - organization: NTU (Nanyang Technological University, Singapore)
+  - notable_accolades: NTU rises to rank 28th in latest Times Higher Education World University Ranking
+  - country_located: Singapore
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (14):
+  deadline, required_documents, application_url, application_process, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, call clickButton; otherwise call get_links and pick links leading to the missing fields above.
+
+Interactive buttons found on this page (call clickButton to reveal hidden content):
+  [0] 1
+  [1] 2We have interactive buttons labeled "1" and "2". Not clear if they are relevant. Probably not. So proceed to get_links.. function response: id | label | path
+8 | NTU rises to rank 28th in latest Times Higher Education Worl | /news/detail/ntu-rises-to-rank-28th-in-latest-times-higher-education-world-university-rankings
+12 | NTU scientists develop non-toxic ‘light-activated’ compound  | /news/detail/ntu-scientists-develop-non-toxic--light-activated--compound-for-safer-3d-printing
+2 | Admissions | /admissions | nav
+25 | Contact Us | /about-us/contact-us | footer
+9 | Software to track carbon-capturing rocks | /news/detail/software-to-track-carbon-capturing-rocks
+10 | Global experts gather at NTU to rethink the role of AI in me | /news/detail/global-experts-gather-at-ntu-to-rethink-the-role-of-ai-in-medicine
+11 | The real reason we don’t go out for Friday dinner and drinks | /news/detail/the-real-reason-we-don-t-go-out-for-friday-dinner-and-drinks-with-friends-any-more
+13 | Hostility in online heatwave discussions show signs of conta | /news/detail/hostility-in-online-heatwave-discussions-show-signs-of-contagion--ntu-singapore-led-study-suggests
+14 | Load More | /news
+1 | About Us | /about-us | nav
+3 | Education | /education | nav
+4 | Research | /research | nav
+5 | Innovation | /innovation | nav
+6 | Life at NTU | /life-at-ntu | nav
+7 | Alumni | /alumni | nav
+15 | Board of Trustees | /about-us/board-of-trustees | footer
+16 | 中文 | /main/cn | footer
+17 | NTU Library | /education/libraries | footer
+18 | Suppliers | /collaborate-with-us/information-for-suppliers | footer
+19 | Staff Intranet | / | footer
+20 | Student Intranet | / | footer
+21 | Give to NTU | /giving/home | footer
+22 | Visiting NTU | /about-us/visiting-ntu | footer
+23 | Careers | /about-us/build-a-career-at-ntu | footer
+24 | A-Z Directory | /footer/a-z-directory | footer
+26 | Xiaohongshu | /ntu-rednote | footer
+27 | Legal | /legal | footerWe need admissions related pages. There's link id 2 "Admissions" at /admissions. That's likely the hub. Let's open it.. function response: navigated to link: https://www.ntu.edu.sg/admissionsNow scan the admissions page.. function response: [Extraction Summary on /admissions]
+Newly saved on this page (1 field(s)):
+  - education_levels: Undergraduate, Graduate
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (14):
+  deadline, required_documents, application_url, application_process, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Get links on admissions page.. function response: id | label | path
+29 | Undergraduate | /admissions/ug
+30 | Graduate | /admissions/graduate
+31 | Continuing Education & Training | /admissions/continuing-education
+25 | Contact Us | /about-us/contact-us | footer
+1 | About Us | /about-us | nav
+3 | Education | /education | nav
+4 | Research | /research | nav
+5 | Innovation | /innovation | nav
+6 | Life at NTU | /life-at-ntu | nav
+7 | Alumni | /alumni | nav
+28 | Corporate NTU | / | nav
+15 | Board of Trustees | /about-us/board-of-trustees | footer
+16 | 中文 | /main/cn | footer
+17 | NTU Library | /education/libraries | footer
+18 | Suppliers | /collaborate-with-us/information-for-suppliers | footer
+19 | Staff Intranet | / | footer
+20 | Student Intranet | / | footer
+21 | Give to NTU | /giving/home | footer
+22 | Visiting NTU | /about-us/visiting-ntu | footer
+23 | Careers | /about-us/build-a-career-at-ntu | footer
+24 | A-Z Directory | /footer/a-z-directory | footer
+26 | Xiaohongshu | /ntu-rednote | footer
+27 | Legal | /legal | footerWe need undergraduate admissions specifics. Let's open /admissions/ug.. function response: navigated to link: https://www.ntu.edu.sg/admissions/ugScan.. function response: [Extraction Summary on /admissions/undergraduate]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (14):
+  deadline, required_documents, application_url, application_process, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, call clickButton; otherwise call get_links and pick links leading to the missing fields above.
+
+Interactive buttons found on this page (call clickButton to reveal hidden content):
+  [0] 1
+  [1] 2
+  [2] 3
+  [3] 4
+  [4] 5We likely need to click a button for "How to Apply" etc. Let's view link list first.. function response: id | label | path
+53 | Tuition Fees and Grants | /admissions/undergraduate/fees-and-funding/tuition-fees
+54 | Financial Aid | /admissions/undergraduate/fees-and-funding/financial-aid
+49 | International Exposure | /admissions/undergraduate/why-ntu/international-exposure
+37 | Fees and Funding | /admissions/undergraduate/fees-and-funding | nav
+56 | Apply now | /admissions/undergraduate/admissions/application-process | aside
+38 | Contact us | /admissions/undergraduate/contact-us | nav
+39 | View more rankings | /admissions/undergraduate/rankings
+40 | NTU Honours College | /admissions/undergraduate/programmes/by-college/ntu-honours-college
+41 | College of Computing and Data Science | /admissions/undergraduate/programmes/by-college/college-of-computing-and-data-science
+42 | College of Engineering | /admissions/undergraduate/programmes/by-college/college-of-engineering
+43 | College of Humanities, Arts and Social Sciences | /admissions/undergraduate/programmes/by-college/college-of-humanities-arts-and-social-sciences
+44 | College of Science | /admissions/undergraduate/programmes/by-college/college-of-science
+45 | Lee Kong Chian School of Medicine | /admissions/undergraduate/programmes/by-college/lee-kong-chian-school-of-medicine
+46 | Nanyang Business School | /admissions/undergraduate/programmes/by-college/nanyang-business-school
+47 | National Institute of Education | /admissions/undergraduate/programmes/by-college/national-institute-of-education
+48 | Vibrant Campus Life | /admissions/undergraduate/why-ntu/vibrant-campus-life
+50 | Curriculum flexibility | /admissions/undergraduate/programmes/programme-options
+51 | Future-ready Graduates | /admissions/undergraduate/why-ntu/future-ready-graduates
+52 | Academic Excellence | /admissions/undergraduate/why-ntu/academic-excellence
+55 | Read more NTU stories | /admissions/undergraduate/stories
+32 | Toggle search | /admissions/undergraduate/search | header
+33 | Why NTU | /admissions/undergraduate/why-ntu | nav
+34 | Admissions | /admissions/undergraduate/admissions | nav
+35 | Programmes | /admissions/undergraduate/programmes | nav
+36 | Scholarships and Awards | /admissions/undergraduate/scholarships-and-awards | nav
+57 | Important Dates | /undergraduate/important-dates | nav
+63 | Contact us | /undergraduate/contact-us | nav
+58 | For returning National Servicemen | /undergraduate/for-returning-ns-men | nav
+59 | Indicative Grade Profile (IGP) | /undergraduate/igp | nav
+60 | Academic Calendars | /undergraduate/academic-calendars | navWe need deadlines, requirements, application process, fees, GPA, test scores, English proficiency, recommendation letters etc. Likely "Important Dates" link id 57, and "Admissions" link id 34 maybe has process and requirements. Let's open 34.. function response: navigated to link: https://www.ntu.edu.sg/admissions/undergraduate/admissionsScan.. function response: [Extraction Summary on /admissions/undergraduate/admissions]
+Newly saved on this page (5 field(s)):
+  - deadline: International qualifications: 15 October to 19 March 2027
+  - deadline: IB Diploma application window: 15 October 2026 to 19 March 2027
+  - deadline: Application for AY2027 opens for students with international qualifications (inc
+  - deadline: Application for AY2027 opens for students with NUS High School Diploma: 01 Decem
+  - application_process: 1. Select the applicable application portal. 2. Complete the online form. 3. Pay
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Get links.. function response: id | label | path
+69 | general admission requirements | /admissions/undergraduate/admissions/general-admission-requirements
+37 | Fees and Funding | /admissions/undergraduate/fees-and-funding | nav
+56 | How to apply | /admissions/undergraduate/admissions/application-process
+68 | important dates | /admissions/undergraduate/important-links/important-dates
+38 | Contact us | /admissions/undergraduate/contact-us | nav
+70 | special medical conditions | /media/docs/default-source/undergraduate-admissions/msr/specialmedical.pdf?sfvrsn=c85e4511_2
+72 | FAQs | /admissions/undergraduate/important-links/faqs/admissions
+32 | Toggle search | /admissions/undergraduate/search | header
+67 | Home | /admissions/undergraduate | nav
+33 | Why NTU | /admissions/undergraduate/why-ntu | nav
+35 | Programmes | /admissions/undergraduate/programmes | nav
+36 | Scholarships and Awards | /admissions/undergraduate/scholarships-and-awards | nav
+57 | Important Dates | /undergraduate/important-dates | nav
+63 | Contact us | /undergraduate/contact-us | nav
+71 | contact us | /forms/enquiry-form
+58 | For returning National Servicemen | /undergraduate/for-returning-ns-men | nav
+59 | Indicative Grade Profile (IGP) | /undergraduate/igp | nav
+60 | Academic Calendars | /undergraduate/academic-calendars | nav
+61 | Download prospectus | /undergraduate/prospectus | nav
+62 | FAQs | /undergraduate/faqs | nav
+64 | Application | /undergraduate/application | nav
+65 | Check Status | /undergraduate/check-status | nav
+66 | Accept offer | /undergraduate/accept-offer | nav
+28 | official NTU website | /
+26 | NTU on Xiaohongshu / 南洋理工大学小红书 | /ntu-rednote | footerWe need required_documents, application_url, recommendation letters, essays, platform, fee, GPA, test scores, sat, english proficiency, accepted tests, recommendation types.
+
+Open general admission requirements.. function response: navigated to link: https://www.ntu.edu.sg/admissions/undergraduate/admissions/general-admission-requirementsScan.. function response: [Extraction Summary on /admissions/undergraduate/admissions/general-admission-requirements]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Check "application-process" link.. function response: navigated to link: https://www.ntu.edu.sg/admissions/undergraduate/admissions/application-processScan.. function response: [Extraction Summary on /admissions/undergraduate/admissions/application-process]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Maybe "Fees and Funding".. function response: navigated to link: https://www.ntu.edu.sg/admissions/undergraduate/fees-and-fundingScan.. function response: [Extraction Summary on /admissions/undergraduate/fees-and-funding]
+Newly saved on this page (1 field(s)):
+  - eligible_countries: International students (option to apply for a tuition grant in the online applic
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.We need application_url and platform. Possibly there is a link to "Apply" portal. Look at link list again maybe "Application". There's link id 64 "Application". Open it.. function response: navigated to link: https://www.ntu.edu.sg/undergraduate/applicationScan.. function response: [Extraction Summary on /admissions/undergraduate/admissions/application-process]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Let's get links on this page.. function response: id | label | path
+68 | Important dates | /admissions/undergraduate/important-links/important-dates
+74 | Aptitude-based applications | /admissions/undergraduate/admissions/undergraduate/apply/aptitude-based-applications
+75 | Part-time programmes | /admissions/undergraduate/admissions/undergraduate/apply/part-time-programmes
+76 | For adult learners | /admissions/undergraduate/admissions/undergraduate/apply/adult-learners
+38 | Contact us | /admissions/undergraduate/contact-us | nav
+72 | FAQs | /admissions/undergraduate/important-links/faqs/admissions
+73 | Transfer applications | /admissions/undergraduate/admissions/transfer
+77 | FAQ about admissions | /admissions/undergraduate/admissions/faqs-for-admissions
+69 | General Admission Requirements | /admissions/undergraduate/admissions/general-admission-requirements
+32 | Toggle search | /admissions/undergraduate/search | header
+67 | Home | /admissions/undergraduate | nav
+33 | Why NTU | /admissions/undergraduate/why-ntu | nav
+35 | Programmes | /admissions/undergraduate/programmes | nav
+36 | Scholarships and Awards | /admissions/undergraduate/scholarships-and-awards | nav
+57 | Important Dates | /undergraduate/important-dates | nav
+63 | Contact us | /undergraduate/contact-us | nav
+37 | Fees and Funding | /admissions/undergraduate/fees-and-funding | nav
+58 | For returning National Servicemen | /undergraduate/for-returning-ns-men | nav
+59 | Indicative Grade Profile (IGP) | /undergraduate/igp | nav
+60 | Academic Calendars | /undergraduate/academic-calendars | nav
+61 | Download prospectus | /undergraduate/prospectus | nav
+62 | FAQs | /undergraduate/faqs | nav
+65 | Check Status | /undergraduate/check-status | nav
+66 | Accept offer | /undergraduate/accept-offer | nav
+71 | via our enquiry form | /forms/enquiry-form
+28 | official NTU website | /
+26 | NTU on Xiaohongshu / 南洋理工大学小红书 | /ntu-rednote | footer
+34 | Admissions | /admissions/undergraduate/admissions | nav
+64 | Application | /undergraduate/application | navWe still need required_documents, application_url, recommendation letters, essays, platform, fee, GPA, test scores, sat, english proficiency, accepted tests, recommendation types.
+
+Open "General Admission Requirements" again maybe has details. We already opened; maybe need to click button. The page may have tabs for different applicant categories. Let's click button 0.. function response: error: btn_id 0 not found. Call scanAndExtract first to get the button list.Let's scan the page again to get button list.. function response: [Extraction Summary on /admissions/undergraduate/admissions/application-process]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Maybe there is a page "Application Checklist". Let's search maybe link id 59 Indicative Grade Profile (IGP). Open.. function response: navigated to link: https://www.ntu.edu.sg/undergraduate/igpScan.. function response: [Extraction Summary on /admissions/undergraduate/important-links/indicative-grade-profile]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Let's look at "Important Dates" maybe also contains deadlines already captured, but we have deadlines. Now need required_documents, application_url (maybe the portal link), platform (e.g., "NTU Application Portal" or "UCE").
+
+Open link 68 "Important dates".. function response: navigated to link: https://www.ntu.edu.sg/admissions/undergraduate/important-links/important-datesWe need to start from the starting URL: https://www.ntu.edu.sg/. We must call scanAndExtract on current page. Then get_links, then pick promising link. Let's do that.. function response: [Extraction Summary on /]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Tuition, Financial Aid & Scholarships Hub' (5):
+  financial_aid_policy, tuition_waiver_threshold, funding_type, annual_tuition_coverage_cost, need_blind
+
+Next Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, call clickButton; otherwise call get_links and pick links leading to the missing fields above.
+
+Interactive buttons found on this page (call clickButton to reveal hidden content):
+  [0] 1
+  [1] 2The page has interactive buttons 1 and 2 but unclear. Might be generic navigation like "Menu" "Search". Probably not directly needed. We can proceed to get_links.. function response: id | label | path
+8 | NTU rises to rank 28th in latest Times Higher Education Worl | /news/detail/ntu-rises-to-rank-28th-in-latest-times-higher-education-world-university-rankings
+9 | Software to track carbon-capturing rocks | /news/detail/software-to-track-carbon-capturing-rocks
+10 | Global experts gather at NTU to rethink the role of AI in me | /news/detail/global-experts-gather-at-ntu-to-rethink-the-role-of-ai-in-medicine
+11 | The real reason we don’t go out for Friday dinner and drinks | /news/detail/the-real-reason-we-don-t-go-out-for-friday-dinner-and-drinks-with-friends-any-more
+12 | NTU scientists develop non-toxic ‘light-activated’ compound  | /news/detail/ntu-scientists-develop-non-toxic--light-activated--compound-for-safer-3d-printing
+13 | Hostility in online heatwave discussions show signs of conta | /news/detail/hostility-in-online-heatwave-discussions-show-signs-of-contagion--ntu-singapore-led-study-suggests
+14 | Load More | /news
+1 | About Us | /about-us | nav
+3 | Education | /education | nav
+4 | Research | /research | nav
+5 | Innovation | /innovation | nav
+6 | Life at NTU | /life-at-ntu | nav
+7 | Alumni | /alumni | nav
+15 | Board of Trustees | /about-us/board-of-trustees | footer
+16 | 中文 | /main/cn | footer
+17 | NTU Library | /education/libraries | footer
+18 | Suppliers | /collaborate-with-us/information-for-suppliers | footer
+19 | Staff Intranet | / | footer
+20 | Student Intranet | / | footer
+21 | Give to NTU | /giving/home | footer
+22 | Visiting NTU | /about-us/visiting-ntu | footer
+23 | Careers | /about-us/build-a-career-at-ntu | footer
+24 | A-Z Directory | /footer/a-z-directory | footer
+25 | Contact Us | /about-us/contact-us | footer
+26 | Xiaohongshu | /ntu-rednote | footer
+27 | Legal | /legal | footer
+2 | Admissions | /admissions | navWe need financial aid, tuition, scholarships. Likely under Admissions, maybe under "Undergraduate" etc. The Admissions link id 2. Also maybe "Education". But we have already visited admissions pages earlier. However maybe there is a specific "Financial Aid" page not visited. Let's open Admissions link.. function response: navigated to link: https://www.ntu.edu.sg/admissionsNow scan.. function response: [Extraction Summary on /admissions]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Tuition, Financial Aid & Scholarships Hub' (5):
+  financial_aid_policy, tuition_waiver_threshold, funding_type, annual_tuition_coverage_cost, need_blind
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.. function response: id | label | path
+30 | Graduate | /admissions/graduate
+31 | Continuing Education & Training | /admissions/continuing-education
+1 | About Us | /about-us | nav
+3 | Education | /education | nav
+4 | Research | /research | nav
+5 | Innovation | /innovation | nav
+6 | Life at NTU | /life-at-ntu | nav
+7 | Alumni | /alumni | nav
+28 | Corporate NTU | / | nav
+15 | Board of Trustees | /about-us/board-of-trustees | footer
+16 | 中文 | /main/cn | footer
+17 | NTU Library | /education/libraries | footer
+18 | Suppliers | /collaborate-with-us/information-for-suppliers | footer
+19 | Staff Intranet | / | footer
+20 | Student Intranet | / | footer
+21 | Give to NTU | /giving/home | footer
+22 | Visiting NTU | /about-us/visiting-ntu | footer
+23 | Careers | /about-us/build-a-career-at-ntu | footer
+24 | A-Z Directory | /footer/a-z-directory | footer
+25 | Contact Us | /about-us/contact-us | footer
+26 | Xiaohongshu | /ntu-rednote | footer
+27 | Legal | /legal | footer
+29 | Undergraduate | /admissions/ugWe need financial aid info. Likely under Undergraduate page /admissions/ug or maybe /admissions/undergraduate/fees-and-funding (already visited). But need need-blind policy for international students. That may be on "Financial Aid" page maybe /admissions/undergraduate/fees-and-funding? Already visited. But maybe there is separate "Scholarships" page: /scholarships maybe.
+
+Let's open Undergraduate link (id 29).. function response: navigated to link: https://www.ntu.edu.sg/admissions/ugNow scan.. function response: [Extraction Summary on /admissions/undergraduate]
+Newly saved on this page (1 field(s)):
+  - fields: business, engineering, medicine, science, computing, humanities, education
+
+Still missing in 'Tuition, Financial Aid & Scholarships Hub' (5):
+  financial_aid_policy, tuition_waiver_threshold, funding_type, annual_tuition_coverage_cost, need_blind
+
+Next Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, call clickButton; otherwise call get_links and pick links leading to the missing fields above.
+
+Interactive buttons found on this page (call clickButton to reveal hidden content):
+  [0] 1
+  [1] 2
+  [2] 3
+  [3] 4
+  [4] 5Probably not needed. Get links.. function response: id | label | path
+53 | Tuition Fees and Grants | /admissions/undergraduate/fees-and-funding/tuition-fees
+54 | Financial Aid | /admissions/undergraduate/fees-and-funding/financial-aid
+36 | Scholarships and Awards | /admissions/undergraduate/scholarships-and-awards | nav
+39 | View more rankings | /admissions/undergraduate/rankings
+40 | NTU Honours College | /admissions/undergraduate/programmes/by-college/ntu-honours-college
+41 | College of Computing and Data Science | /admissions/undergraduate/programmes/by-college/college-of-computing-and-data-science
+42 | College of Engineering | /admissions/undergraduate/programmes/by-college/college-of-engineering
+43 | College of Humanities, Arts and Social Sciences | /admissions/undergraduate/programmes/by-college/college-of-humanities-arts-and-social-sciences
+44 | College of Science | /admissions/undergraduate/programmes/by-college/college-of-science
+45 | Lee Kong Chian School of Medicine | /admissions/undergraduate/programmes/by-college/lee-kong-chian-school-of-medicine
+46 | Nanyang Business School | /admissions/undergraduate/programmes/by-college/nanyang-business-school
+47 | National Institute of Education | /admissions/undergraduate/programmes/by-college/national-institute-of-education
+48 | Vibrant Campus Life | /admissions/undergraduate/why-ntu/vibrant-campus-life
+49 | International Exposure | /admissions/undergraduate/why-ntu/international-exposure
+50 | Curriculum flexibility | /admissions/undergraduate/programmes/programme-options
+51 | Future-ready Graduates | /admissions/undergraduate/why-ntu/future-ready-graduates
+52 | Academic Excellence | /admissions/undergraduate/why-ntu/academic-excellence
+55 | Read more NTU stories | /admissions/undergraduate/stories
+28 | official NTU website | /
+32 | Toggle search | /admissions/undergraduate/search | header
+33 | Why NTU | /admissions/undergraduate/why-ntu | nav
+35 | Programmes | /admissions/undergraduate/programmes | nav
+38 | Contact us | /admissions/undergraduate/contact-us | nav
+57 | Important Dates | /undergraduate/important-dates | nav
+58 | For returning National Servicemen | /undergraduate/for-returning-ns-men | nav
+60 | Academic Calendars | /undergraduate/academic-calendars | nav
+61 | Download prospectus | /undergraduate/prospectus | nav
+62 | FAQs | /undergraduate/faqs | nav
+63 | Contact us | /undergraduate/contact-us | nav
+65 | Check Status | /undergraduate/check-status | navWe need financial_aid_policy, need_blind, tuition coverage, tuition waiver threshold, funding_type. Likely on "Financial Aid" page (id 54) and perhaps "Tuition Fees and Grants" page (id 53). Also "Scholarships and Awards" page (id 36). Let's start with Financial Aid.. function response: navigated to link: https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/financial-aidNow scan.. function response: [Extraction Summary on /admissions/undergraduate/fees-and-funding/financial-aid]
+Newly saved on this page (3 field(s)):
+  - deadline: Bursaries (AY26/27): Apr 15 – Jul 31
+  - deadline: Mendaki TTFS (AY26/27, Sem 2): Oct 14 – Nov 18
+  - deadline: PSEA/CPF Education Loan Scheme (AY26/27, Sem 2): Nov 01 – Dec 31
+
+Still missing in 'Tuition, Financial Aid & Scholarships Hub' (5):
+  financial_aid_policy, tuition_waiver_threshold, funding_type, annual_tuition_coverage_cost, need_blind
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Let's get links.. function response: id | label | path
+83 | Tuition Fee Loan Scheme | /admissions/undergraduate/fees-and-funding/financial-aid/tuition-fee-loans
+85 | Mendaki Tertiary Tuition Fee Subsidy (TTFS) | /admissions/undergraduate/fees-and-funding/financial-aid/mendaki-tertiary-tuition-fee-subsidy
+53 | Tuition fees & grants | /admissions/undergraduate/fees-and-funding/tuition-fees
+80 | NTU Opportunity Grant | /admissions/undergraduate/fees-and-funding/financial-aid/ntu-opportunity-grant-(nog)
+91 | Emergency Grant and Urgent Needs | /admissions/undergraduate/fees-and-funding/financial-aid/emergency-urgent-needs
+78 | Associate Chair (Students) | /admissions/undergraduate/fees-and-funding/financial-aid/list-of-associate-chair-(students)
+81 | Higher Education Student Loan (HESL) | /admissions/undergraduate/fees-and-funding/financial-aid/higher-education-student-loan-(hesl)
+82 | Central Provident Fund (CPF) Education Loan Scheme | /admissions/undergraduate/fees-and-funding/financial-aid/cpf-education-scheme
+84 | MOE Study Loan | /admissions/undergraduate/fees-and-funding/financial-aid/ntu-study-loans
+86 | Post Secondary Education Account (PSEA) | /admissions/undergraduate/fees-and-funding/financial-aid/post-secondary-education-account-(psea)
+87 | SkillsFuture Credit | /admissions/undergraduate/fees-and-funding/financial-aid/skillsfuture-credit
+88 | Bursaries | /admissions/undergraduate/fees-and-funding/financial-aid/bursaries
+89 | Overseas Study / Exchange / Attachment Programme | /admissions/undergraduate/fees-and-funding/financial-aid/travel-award-overseas-student-programme-exchange
+90 | Student Loan (Laptop/Mobile Phone) | /admissions/undergraduate/fees-and-funding/financial-aid/laptop
+92 | Overseas Study / Exchange / Attachment Programme | /admissions/undergraduate/fees-and-funding/financial-aid/travel-award-overseas-student-programme-exchange
+36 | Scholarships and Awards | /admissions/undergraduate/scholarships-and-awards | nav
+93 | Financial planner | /admissions/undergraduate/admissions/undergraduate/fees-and-grants/financial-planner
+79 | here | /news/detail/enhanced-support-for-undergraduates-who-need-financial-support | ctx: We have created a unique scheme to support Singaporean under
+28 | official NTU website | /
+32 | Toggle search | /admissions/undergraduate/search | header
+67 | Home | /admissions/undergraduate | nav
+33 | Why NTU | /admissions/undergraduate/why-ntu | nav
+35 | Programmes | /admissions/undergraduate/programmes | nav
+38 | Contact us | /admissions/undergraduate/contact-us | nav
+57 | Important Dates | /undergraduate/important-dates | nav
+58 | For returning National Servicemen | /undergraduate/for-returning-ns-men | nav
+60 | Academic Calendars | /undergraduate/academic-calendars | nav
+61 | Download prospectus | /undergraduate/prospectus | nav
+62 | FAQs | /undergraduate/faqs | nav
+63 | Contact us | /undergraduate/contact-us | navWe need need_blind policy for international students, and whether 100% of demonstrated need met. That may be on a page like "Financial Aid Policy" maybe not listed. Could be under "Tuition fees & grants". Let's open that.. function response: error navigating to 'https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/tuition-fees': Page.goto: net::ERR_CONNECTION_CLOSED at https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/tuition-fees
+Call log:
+  - navigating to "https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/tuition-fees", waiting until "domcontentloaded"
+. Try another link from get_links or provide a different URL.Maybe the link id 53 is a path but page maybe accessible. Let's try again maybe with trailing slash.. function response: navigated to link: https://www.ntu.edu.sg/admissions/undergraduate/fees-and-funding/tuition-feesNow scan.. function response: [Extraction Summary on /admissions/undergraduate/fees-and-funding/tuition-fees]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Tuition, Financial Aid & Scholarships Hub' (5):
+  financial_aid_policy, tuition_waiver_threshold, funding_type, annual_tuition_coverage_cost, need_blind
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Let's get links.. function response: id | label | path
+36 | Scholarships and Awards | /admissions/undergraduate/scholarships-and-awards | nav
+93 | Financial planner | /admissions/undergraduate/admissions/undergraduate/fees-and-grants/financial-planner
+94 | here | /media/docs/default-source/undergraduate-admissions/nss_fin/tuition_fees/full_time_programmes_tf/guidline-on-tuition-fees_accepted-offer-effective-from-ay2018.pdf?sfvrsn=cbedfd9a_3 | ctx: For full-time undergraduate programmes, the fees are fixed f
+95 | Miscellaneous Fees AY2026-27 | /media/docs/default-source/undergraduate-admissions/fees/ft_miscfees_ay2026.pdf?sfvrsn=c79115c2_1
+96 | Miscellaneous Fees AY2026-2027 (Part Time) | /media/docs/default-source/undergraduate-admissions/fees/pt_miscfees_ay2026.pdf?sfvrsn=ab422ad_1
+97 | here | /media/docs/default-source/onestop-at-sac/faqs-on-moe-subsidy-for-part-time-undergraduate-degree-programmes_ay24-25_19jul241ba28754-d8ea-4941-89cf-9d07a4bf9e95.pdf?sfvrsn=ee71bc24_3 | ctx: 1In line with MOM's definition last revised on 1 Jan 2009, a
+71 | contact us | /forms/enquiry-form
+72 | FAQs | /admissions/undergraduate/important-links/faqs/admissions
+54 | Financial aid | /admissions/undergraduate/fees-and-funding/financial-aid
+28 | official NTU website | /
+32 | Toggle search | /admissions/undergraduate/search | header
+67 | Home | /admissions/undergraduate | nav
+33 | Why NTU | /admissions/undergraduate/why-ntu | nav
+35 | Programmes | /admissions/undergraduate/programmes | nav
+38 | Contact us | /admissions/undergraduate/contact-us | nav
+57 | Important Dates | /undergraduate/important-dates | nav
+58 | For returning National Servicemen | /undergraduate/for-returning-ns-men | nav
+60 | Academic Calendars | /undergraduate/academic-calendars | nav
+61 | Download prospectus | /undergraduate/prospectus | nav
+62 | FAQs | /undergraduate/faqs | nav
+63 | Contact us | /undergraduate/contact-us | nav
+65 | Check Status | /undergraduate/check-status | nav
+66 | Accept offer | /undergraduate/accept-offer | nav
+26 | NTU on Xiaohongshu / 南洋理工大学小红书 | /ntu-rednote | footer
+37 | Fees and Funding | /admissions/undergraduate/fees-and-funding | nav
+34 | Admissions | /admissions/undergraduate/admissions | nav
+59 | Indicative Grade Profile (IGP) | /undergraduate/igp | nav
+64 | Application | /undergraduate/application | navWe need to start at the starting URL https://www.ntu.edu.sg/. We'll call scanAndExtract, then get_links.. function response: [Extraction Summary on /]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Academics, Overview & Campus Locations Hub' (2):
+  campus_locations, university_type
+
+Next Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, call clickButton; otherwise call get_links and pick links leading to the missing fields above.
+
+Interactive buttons found on this page (call clickButton to reveal hidden content):
+  [0] 1
+  [1] 2We have interactive buttons labeled "1" and "2". Not sure what they are. Probably navigation tabs for "About NTU" or "Campus". Might be relevant. But we need campus_locations and university_type. Likely on an "About NTU" or "Our Campus" page. Let's click button 1 maybe reveals "About".. function response: Clicked '1'. Call scanAndExtract again to read the revealed content.Now scan again.. function response: [Extraction Summary on /]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Academics, Overview & Campus Locations Hub' (2):
+  campus_locations, university_type
+
+Next Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, call clickButton; otherwise call get_links and pick links leading to the missing fields above.
+
+Interactive buttons found on this page (call clickButton to reveal hidden content):
+  [0] 1
+  [1] 2Button 2 maybe further. Let's click button 2.. function response: Clicked '2'. Call scanAndExtract again to read the revealed content.Now scan.. function response: [Extraction Summary on /]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Academics, Overview & Campus Locations Hub' (2):
+  campus_locations, university_type
+
+Next Action: If any interactive accordion/tab buttons below are specifically relevant to the missing fields, call clickButton; otherwise call get_links and pick links leading to the missing fields above.
+
+Interactive buttons found on this page (call clickButton to reveal hidden content):
+  [0] 1
+  [1] 2It seems the homepage may have some JS that doesn't load content via click? Possibly need to scroll or there are other sections.
+
+Let's get links.. function response: id | label | path
+8 | NTU rises to rank 28th in latest Times Higher Education Worl | /news/detail/ntu-rises-to-rank-28th-in-latest-times-higher-education-world-university-rankings
+1 | About Us | /about-us | nav
+15 | Board of Trustees | /about-us/board-of-trustees | footer
+22 | Visiting NTU | /about-us/visiting-ntu | footer
+23 | Careers | /about-us/build-a-career-at-ntu | footer
+25 | Contact Us | /about-us/contact-us | footer
+9 | Software to track carbon-capturing rocks | /news/detail/software-to-track-carbon-capturing-rocks
+10 | Global experts gather at NTU to rethink the role of AI in me | /news/detail/global-experts-gather-at-ntu-to-rethink-the-role-of-ai-in-medicine
+11 | The real reason we don’t go out for Friday dinner and drinks | /news/detail/the-real-reason-we-don-t-go-out-for-friday-dinner-and-drinks-with-friends-any-more
+12 | NTU scientists develop non-toxic ‘light-activated’ compound  | /news/detail/ntu-scientists-develop-non-toxic--light-activated--compound-for-safer-3d-printing
+13 | Hostility in online heatwave discussions show signs of conta | /news/detail/hostility-in-online-heatwave-discussions-show-signs-of-contagion--ntu-singapore-led-study-suggests
+14 | Load More | /news
+3 | Education | /education | nav
+4 | Research | /research | nav
+5 | Innovation | /innovation | nav
+6 | Life at NTU | /life-at-ntu | nav
+7 | Alumni | /alumni | nav
+16 | 中文 | /main/cn | footer
+17 | NTU Library | /education/libraries | footer
+18 | Suppliers | /collaborate-with-us/information-for-suppliers | footer
+19 | Staff Intranet | / | footer
+20 | Student Intranet | / | footer
+21 | Give to NTU | /giving/home | footer
+24 | A-Z Directory | /footer/a-z-directory | footer
+26 | Xiaohongshu | /ntu-rednote | footer
+27 | Legal | /legal | footer
+2 | Admissions | /admissions | navWe need campus_locations and university_type. Likely on About Us page. Let's open "About Us".. function response: navigated to link: https://www.ntu.edu.sg/about-usNow scan.. function response: [Extraction Summary on /about-us]
+Newly saved on this page (1 field(s)):
+  - campus_locations: Yunnan Garden (main campus area featuring iconic landmarks such as Wee Cho Yaw P
+
+Still missing in 'Academics, Overview & Campus Locations Hub' (1):
+  university_type
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Now we need university_type. Likely also on About Us or maybe "About NTU" subpages like "History" or "Our Vision". Let's get links on this page.. function response: id | label | path
+101 | Facts & Figures | /about-us/facts-figures
+103 | Smart Campus Discover how next-generation technologies are t | /about-us/smart-campus
+98 | The Chancellery | /about-us/the-chancellery
+15 | Board of Trustees | /about-us/board-of-trustees
+99 | University Leadership | /about-us/university-leadership
+100 | Our History | /about-us/history
+102 | Annual Report | /about-us/annual-reports
+104 | NTU Global Join our growing network of partners to create gl | /about-us/global
+23 | Join us | /about-us/build-a-career-at-ntu
+22 | Visit NTU Getting to NTU by car, by MRT, by bus or even by N | /about-us/visiting-ntu
+25 | Contact Us | /about-us/contact-us | footer
+105 | Industry Partnerships Develop collaborations that accelerate | /industry
+3 | Education | /education | nav
+4 | Research | /research | nav
+5 | Innovation | /innovation | nav
+6 | Life at NTU | /life-at-ntu | nav
+7 | Alumni | /alumni | nav
+28 | Corporate NTU | / | nav
+16 | 中文 | /main/cn | footer
+17 | NTU Library | /education/libraries | footer
+18 | Suppliers | /collaborate-with-us/information-for-suppliers | footer
+19 | Staff Intranet | / | footer
+20 | Student Intranet | / | footer
+21 | Give to NTU | /giving/home | footer
+24 | A-Z Directory | /footer/a-z-directory | footer
+26 | Xiaohongshu | /ntu-rednote | footer
+27 | Legal | /legal | footer
+2 | Admissions | /admissions | navUniversity_type: likely "Public university", "Research university", "Autonomous university". Possibly in Facts & Figures page. Let's open that.. function response: navigated to link: https://www.ntu.edu.sg/about-us/facts-figures
+            
+        navigation reasoning ===============================
+        
+            total excution duration: 534.037
+
+        navigation token usage ===============================
+                
+            131294
+
+---------------------=========================--------------------------------==========================------------------------
+    

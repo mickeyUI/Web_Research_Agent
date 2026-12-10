@@ -194,7 +194,9 @@ def _to_gemini_tools(openai_tools: list) -> list:
 # Clicks an interactive tab/accordion button by its btn_id within the active session.
 def clickButton(btn_id: int, session=None):
     """Click a tab/accordion button by its btn_id (from scanAndExtract's button list)."""
-    active_registry = session.button_registry if session is not None else button_registry
+    active_registry = (
+        session.button_registry if session is not None else button_registry
+    )
     active_page = session.page if session is not None else globals().get("page")
     if btn_id not in active_registry:
         return f"error: btn_id {btn_id} not found. Call scanAndExtract first to get the button list."
@@ -239,7 +241,9 @@ def runFunction(
         elif function_name == "openPage":
             link_id = args.get("link_id")
             url = args.get("url")
-            return openPage(link_id=link_id, url=url, page=current_page, session=session)
+            return openPage(
+                link_id=link_id, url=url, page=current_page, session=session
+            )
         elif function_name == "clickButton":
             return clickButton(btn_id=args["btn_id"], session=session)
         elif function_name == "get_links":
@@ -378,14 +382,18 @@ def score_candidate_link(
 # Collects, filters, and scores visible links on the current page for the active session.
 def get_links(session=None):
     active_page = session.page if session is not None else globals().get("page")
-    active_hub = session.current_hub if session is not None else globals().get("current_hub")
+    active_hub = (
+        session.current_hub if session is not None else globals().get("current_hub")
+    )
     active_visited = session.visited_links if session is not None else visited_links
     active_tm = session.target_manager if session is not None else target_manager
     active_base_domain = session.base_domain if session is not None else None
 
     # Links only. Buttons are dropped: they have no URL, so openPage couldn't open them.
     els = active_page.locator("a[href]:not(svg a)")
-    here = clean_url(active_page.url)  # current page, to skip links that point to itself
+    here = clean_url(
+        active_page.url
+    )  # current page, to skip links that point to itself
     seen = set()  # URLs already accepted (duplicate check)
     candidates = []
     dropped = []  # (reason, label, url): only used for the debug printout
@@ -415,7 +423,9 @@ def get_links(session=None):
                 if t["target"] == "application_url" and t["status"] != "found":
                     save_note("application_url", target, active_page, session=session)
                     break
-        reason = is_junk("", target, base_domain=active_base_domain)  # URL-only checks (label not read yet)
+        reason = is_junk(
+            "", target, base_domain=active_base_domain
+        )  # URL-only checks (label not read yet)
         if not reason and target == here:
             reason = "same page"
         if not reason and target in seen:
@@ -430,7 +440,9 @@ def get_links(session=None):
         )
         if not label or len(label) > 100:
             continue
-        reason = is_junk(label, target, base_domain=active_base_domain)  # second pass, now with the label
+        reason = is_junk(
+            label, target, base_domain=active_base_domain
+        )  # second pass, now with the label
         if reason:
             dropped.append((reason, label, target))
             continue
@@ -919,9 +931,7 @@ def scanAndExtract(session=None):
     active_page = session.page if session is not None else globals().get("page")
     active_notes = session.notes if session is not None else notes
     active_history = session.page_history if session is not None else page_history
-    active_btn_reg = (
-        session.button_registry if session is not None else button_registry
-    )
+    active_btn_reg = session.button_registry if session is not None else button_registry
     active_hub = (
         session.current_hub if session is not None else globals().get("current_hub")
     )
@@ -1311,6 +1321,8 @@ def start_researching(
     def _fields_found_count() -> int:
         return sum(1 for t in session.target_manager if t["status"] == "found")
 
+    p = None
+    browser = None
     try:
         with BROWSER_SEMAPHORE:
             if job_id:
@@ -1323,10 +1335,10 @@ def start_researching(
                         "total_fields": total_fields,
                     },
                 )
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
-                page = browser.new_page()
-                session.page = page
+            p = sync_playwright().start()
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page()
+            session.page = page
             # =====================================================================
             # Phase 1: Common App Pre-flight Enrichment
             # Query Common App explore catalog FIRST before launching the expensive crawl.
@@ -1420,7 +1432,9 @@ def start_researching(
                     )
 
                 # Reset to university homepage once per Hub mission
-                page.goto(session.start_url, timeout=60000, wait_until="domcontentloaded")
+                page.goto(
+                    session.start_url, timeout=60000, wait_until="domcontentloaded"
+                )
                 message: list = [
                     {"role": "system", "content": NAV_SYSTEM_PROMPT},
                     {
@@ -1560,7 +1574,9 @@ def start_researching(
                     if response.tool_calls:
                         no_tool_retries = 0
                         for tool_call in response.tool_calls:
-                            function_name = tool_call.function.name.split("<|")[0].strip()
+                            function_name = tool_call.function.name.split("<|")[
+                                0
+                            ].strip()
                             session.tool_names[tool_call.id] = function_name
                             args_raw = tool_call.function.arguments
                             arguments = json.loads(args_raw) if args_raw else ""
@@ -1652,7 +1668,7 @@ def start_researching(
                 except Exception as e:
                     print(f"[Fallback] Common App fallback encountered error: {e}")
             end = time.perf_counter()
-            total_excution_duration = f"total excution duration: {end - start:.3f}"
+            total_excution_duration = f"total excution duration: {end - start:.3f} or {int((end - start) / 60)} minutes"
             print(
                 f"\n +++++++++++ time:{total_excution_duration}s, total token: {total_token_used} ++++++++++++++++++++"
             )
@@ -1671,7 +1687,6 @@ def start_researching(
             print(
                 f"Final extracted data:\n{json.dumps(final_result, indent=2, ensure_ascii=False)}"
             )
-            browser.close()
             if job_id:
                 complete_job(
                     job_id,
@@ -1687,6 +1702,13 @@ def start_researching(
         if job_id:
             fail_job(job_id, f"{type(e).__name__}: {e}")
         raise
+    finally:
+        try:
+            if browser is not None:
+                browser.close()
+        finally:
+            if p is not None:
+                p.stop()
 
 
 if __name__ == "__main__":
