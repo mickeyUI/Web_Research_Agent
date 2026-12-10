@@ -12,7 +12,7 @@ from groq import APIConnectionError, BadRequestError, RateLimitError
 from playwright.sync_api import sync_playwright
 
 from commonapp_fallback import run_commonapp_fallback
-from db import complete_job, fail_job, update_job_progress, update_job_status
+from db import cancel_job, complete_job, fail_job, update_job_progress, update_job_status
 from helper_functions import (
     UNIVERSITY_HUBS,
     ResearchSession,
@@ -1148,6 +1148,7 @@ Page content:
 """
     previous_id = None
     while True:
+        _check_cancelled(session)
         count += 1
         print(
             f"----------------------cycle {count} (SUDEVA: {mode_label})--------------------------------\n"
@@ -1435,6 +1436,16 @@ def classify_entity_type(page, url: str) -> str:
         return "university"
 
 
+class JobCancelledError(Exception):
+    """Raised when a running research or verification job is cancelled cooperatively."""
+
+
+# Checks whether the session's cancellation event has been triggered and aborts if so.
+def _check_cancelled(session) -> None:
+    if session is not None and session.cancel_event is not None and session.cancel_event.is_set():
+        raise JobCancelledError(f"Job '{session.job_id}' was cancelled.")
+
+
 # Runs a full isolated research or verification job using a request-scoped ResearchSession.
 def start_researching(
     target_url: str = None,
@@ -1445,6 +1456,7 @@ def start_researching(
     entity_type: str = "auto",
     priority_fields: list[str] | None = None,
     existing_data: dict | None = None,
+    cancel_event: threading.Event | None = None,
 ):
     start = time.perf_counter()
     session = ResearchSession(
@@ -1455,6 +1467,7 @@ def start_researching(
         entity_type=entity_type,
         priority_fields=priority_fields,
         existing_data=existing_data,
+        cancel_event=cancel_event,
     )
     if fresh or target_url:
         reset_research_session(clear_saved_file=fresh, session=session)
@@ -1473,6 +1486,7 @@ def start_researching(
     browser = None
     try:
         with BROWSER_SEMAPHORE:
+            _check_cancelled(session)
             if job_id:
                 update_job_status(
                     job_id,
@@ -1582,6 +1596,7 @@ def start_researching(
             finish_requested = False
 
             for hub_idx, hub in enumerate(active_hubs, 1):
+                _check_cancelled(session)
                 session.current_hub = hub
                 if targets_unchecked(session=session) == 0:
                     print(
@@ -1636,6 +1651,7 @@ def start_researching(
                 no_tool_retries = 0
 
                 while hub_cycle < max_cycles:
+                    _check_cancelled(session)
                     # Early exit if all target fields in this hub have been extracted
                     if is_hub_completed(hub, session=session):
                         print(
@@ -1858,7 +1874,8 @@ def start_researching(
                 except Exception as e:
                     print(f"[Fallback] Common App fallback encountered error: {e}")
             end = time.perf_counter()
-            total_excution_duration = f"total excution duration: {end - start:.3f} or {int((end - start) / 60)} minutes"
+            duration_seconds = round(end - start, 3)
+            total_excution_duration = f"total excution duration: {duration_seconds:.3f} or {int(duration_seconds / 60)} minutes"
             print(
                 f"\n +++++++++++ time:{total_excution_duration}s, total token: {total_token_used} ++++++++++++++++++++"
             )
@@ -1871,7 +1888,7 @@ def start_researching(
                 total_token_used,
                 session_notes=session.notes,
             )
-            # Assemble result from this session's notes or verifications into its isolated output file.
+            # Assemble result from this session's notes or verifications into SQLite.
             if session.mode == "verify":
                 print("Assembling verification result.")
                 final_result = session.save_verification_results()
@@ -1881,20 +1898,36 @@ def start_researching(
             print(
                 f"Final extracted data:\n{json.dumps(final_result, indent=2, ensure_ascii=False)}"
             )
-            if job_id:
-                complete_job(
-                    job_id,
-                    final_result,
-                    progress={
-                        "stage": "completed",
-                        "fields_found": _fields_found_count(),
-                        "total_fields": total_fields,
-                    },
-                )
+            _check_cancelled(session)
+            complete_job(
+                session.job_id,
+                final_result,
+                progress={
+                    "stage": "completed",
+                    "fields_found": _fields_found_count(),
+                    "total_fields": total_fields,
+                },
+                execution_duration_seconds=duration_seconds,
+                total_tokens=total_token_used,
+            )
             return final_result
+    except JobCancelledError:
+        print(f"[Session:{session.job_id[:8]}] Job cancelled cleanly.")
+        if job_id:
+            cancel_job(
+                job_id,
+                execution_duration_seconds=round(time.perf_counter() - start, 3),
+                total_tokens=total_token_used,
+            )
+        return None
     except Exception as e:
         if job_id:
-            fail_job(job_id, f"{type(e).__name__}: {e}")
+            fail_job(
+                job_id,
+                f"{type(e).__name__}: {e}",
+                execution_duration_seconds=round(time.perf_counter() - start, 3),
+                total_tokens=total_token_used,
+            )
         raise
     finally:
         try:

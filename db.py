@@ -23,7 +23,7 @@ def _get_connection(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
     return conn
 
 
-# Initializes the research_jobs table in SQLite and migrates missing mode/entity_type columns.
+# Initializes the research_jobs table in SQLite and migrates missing mode/entity_type/metrics columns.
 def init_db(db_path: Path | str = DB_PATH) -> None:
     with _DB_LOCK:
         with closing(_get_connection(db_path)) as conn, conn:
@@ -39,6 +39,8 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
                     progress_json TEXT,
                     result_json TEXT,
                     error TEXT,
+                    execution_duration_seconds REAL,
+                    total_tokens INTEGER,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -55,6 +57,14 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
             if "entity_type" not in existing_cols:
                 conn.execute(
                     "ALTER TABLE research_jobs ADD COLUMN entity_type TEXT NOT NULL DEFAULT 'auto';"
+                )
+            if "execution_duration_seconds" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE research_jobs ADD COLUMN execution_duration_seconds REAL;"
+                )
+            if "total_tokens" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE research_jobs ADD COLUMN total_tokens INTEGER;"
                 )
             conn.commit()
 
@@ -105,7 +115,7 @@ def create_job(
     }
 
 
-# Updates the status and optional progress metadata for an existing research job.
+# Updates the status and optional progress metadata for an existing research job (unless cancelled).
 def update_job_status(
     job_id: str,
     status: str,
@@ -120,7 +130,7 @@ def update_job_status(
                     """
                     UPDATE research_jobs
                     SET status = ?, progress_json = ?, updated_at = ?
-                    WHERE job_id = ?;
+                    WHERE job_id = ? AND status != 'cancelled';
                     """,
                     (status, json.dumps(progress), now, job_id),
                 )
@@ -129,14 +139,14 @@ def update_job_status(
                     """
                     UPDATE research_jobs
                     SET status = ?, updated_at = ?
-                    WHERE job_id = ?;
+                    WHERE job_id = ? AND status != 'cancelled';
                     """,
                     (status, now, job_id),
                 )
             conn.commit()
 
 
-# Updates only the progress JSON payload for a running research job.
+# Updates only the progress JSON payload for a running research job (unless cancelled).
 def update_job_progress(
     job_id: str, progress: dict, db_path: Path | str = DB_PATH
 ) -> None:
@@ -147,18 +157,20 @@ def update_job_progress(
                 """
                 UPDATE research_jobs
                 SET progress_json = ?, updated_at = ?
-                WHERE job_id = ?;
+                WHERE job_id = ? AND status != 'cancelled';
                 """,
                 (json.dumps(progress), now, job_id),
             )
             conn.commit()
 
 
-# Marks a research job as completed and stores the serialized result JSON in SQLite.
+# Marks a research job as completed and stores the serialized result, duration, and token usage in SQLite (unless cancelled).
 def complete_job(
     job_id: str,
     result: dict,
     progress: dict | None = None,
+    execution_duration_seconds: float | None = None,
+    total_tokens: int | None = None,
     db_path: Path | str = DB_PATH,
 ) -> None:
     now = _utc_now()
@@ -168,24 +180,48 @@ def complete_job(
                 conn.execute(
                     """
                     UPDATE research_jobs
-                    SET status = 'completed', progress_json = ?, result_json = ?, error = NULL, updated_at = ?
-                    WHERE job_id = ?;
+                    SET status = 'completed',
+                        progress_json = ?,
+                        result_json = ?,
+                        error = NULL,
+                        execution_duration_seconds = COALESCE(?, execution_duration_seconds),
+                        total_tokens = COALESCE(?, total_tokens),
+                        updated_at = ?
+                    WHERE job_id = ? AND status != 'cancelled';
                     """,
-                    (json.dumps(progress), json.dumps(result, ensure_ascii=False), now, job_id),
+                    (
+                        json.dumps(progress),
+                        json.dumps(result, ensure_ascii=False),
+                        execution_duration_seconds,
+                        total_tokens,
+                        now,
+                        job_id,
+                    ),
                 )
             else:
                 conn.execute(
                     """
                     UPDATE research_jobs
-                    SET status = 'completed', result_json = ?, error = NULL, updated_at = ?
-                    WHERE job_id = ?;
+                    SET status = 'completed',
+                        result_json = ?,
+                        error = NULL,
+                        execution_duration_seconds = COALESCE(?, execution_duration_seconds),
+                        total_tokens = COALESCE(?, total_tokens),
+                        updated_at = ?
+                    WHERE job_id = ? AND status != 'cancelled';
                     """,
-                    (json.dumps(result, ensure_ascii=False), now, job_id),
+                    (
+                        json.dumps(result, ensure_ascii=False),
+                        execution_duration_seconds,
+                        total_tokens,
+                        now,
+                        job_id,
+                    ),
                 )
             conn.commit()
 
 
-# Inserts or updates a completed job result in SQLite so direct/CLI runs persist without JSON files.
+# Inserts or updates a completed job result, duration, and token usage in SQLite.
 def save_job_result(
     job_id: str,
     result: dict,
@@ -194,6 +230,8 @@ def save_job_result(
     target_url: str | None = None,
     college_name: str | None = None,
     progress: dict | None = None,
+    execution_duration_seconds: float | None = None,
+    total_tokens: int | None = None,
     db_path: Path | str = DB_PATH,
 ) -> None:
     init_db(db_path=db_path)
@@ -206,9 +244,10 @@ def save_job_result(
                 """
                 INSERT INTO research_jobs (
                     job_id, target_url, college_name, mode, entity_type, status,
-                    progress_json, result_json, error, created_at, updated_at
+                    progress_json, result_json, error, execution_duration_seconds, total_tokens,
+                    created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, 'completed', ?, ?, NULL, ?, ?)
+                VALUES (?, ?, ?, ?, ?, 'completed', ?, ?, NULL, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     mode = excluded.mode,
                     entity_type = excluded.entity_type,
@@ -216,6 +255,8 @@ def save_job_result(
                     progress_json = COALESCE(excluded.progress_json, research_jobs.progress_json),
                     result_json = excluded.result_json,
                     error = NULL,
+                    execution_duration_seconds = COALESCE(excluded.execution_duration_seconds, research_jobs.execution_duration_seconds),
+                    total_tokens = COALESCE(excluded.total_tokens, research_jobs.total_tokens),
                     updated_at = excluded.updated_at;
                 """,
                 (
@@ -226,6 +267,8 @@ def save_job_result(
                     entity_type,
                     prog_str,
                     res_str,
+                    execution_duration_seconds,
+                    total_tokens,
                     now,
                     now,
                 ),
@@ -233,23 +276,60 @@ def save_job_result(
             conn.commit()
 
 
-# Marks a research job as failed and records the error message in SQLite.
-def fail_job(job_id: str, error: str, db_path: Path | str = DB_PATH) -> None:
+# Marks a research job as failed and records the error, duration, and token usage in SQLite (unless cancelled).
+def fail_job(
+    job_id: str,
+    error: str,
+    execution_duration_seconds: float | None = None,
+    total_tokens: int | None = None,
+    db_path: Path | str = DB_PATH,
+) -> None:
     now = _utc_now()
     with _DB_LOCK:
         with closing(_get_connection(db_path)) as conn, conn:
             conn.execute(
                 """
                 UPDATE research_jobs
-                SET status = 'failed', error = ?, updated_at = ?
-                WHERE job_id = ?;
+                SET status = 'failed',
+                    error = ?,
+                    execution_duration_seconds = COALESCE(?, execution_duration_seconds),
+                    total_tokens = COALESCE(?, total_tokens),
+                    updated_at = ?
+                WHERE job_id = ? AND status != 'cancelled';
                 """,
-                (error, now, job_id),
+                (error, execution_duration_seconds, total_tokens, now, job_id),
             )
             conn.commit()
 
 
-# Converts a SQLite row from research_jobs into a clean JSON-serializable dictionary.
+# Marks a queued or running job as cancelled in SQLite without overwriting completed or failed jobs.
+def cancel_job(
+    job_id: str,
+    error: str = "Cancelled by user.",
+    execution_duration_seconds: float | None = None,
+    total_tokens: int | None = None,
+    db_path: Path | str = DB_PATH,
+) -> dict | None:
+    now = _utc_now()
+    with _DB_LOCK:
+        with closing(_get_connection(db_path)) as conn, conn:
+            conn.execute(
+                """
+                UPDATE research_jobs
+                SET status = 'cancelled',
+                    error = ?,
+                    execution_duration_seconds = COALESCE(?, execution_duration_seconds),
+                    total_tokens = COALESCE(?, total_tokens),
+                    updated_at = ?
+                WHERE job_id = ? AND status IN ('queued', 'running', 'cancelled');
+                """,
+                (error, execution_duration_seconds, total_tokens, now, job_id),
+            )
+            conn.commit()
+    return get_job(job_id, db_path=db_path)
+
+
+# Converts a SQLite row from research_jobs into a clean JSON-serializable dictionary (omits internal metrics).
 def _row_to_dict(row: sqlite3.Row) -> dict:
     keys = row.keys()
     return {

@@ -84,7 +84,7 @@ UNIVERSITY_NOTE_FIELDS = [
     "minimum_gpa",
     "max_age",
     "age_restrictions",
-    "deadline",
+    "university_deadlines",
     "required_documents",
     "application_url",
     "application_process",
@@ -155,7 +155,7 @@ UNIVERSITY_TARGET_FIELDS = [
         "status": "unknown",
     },
     {
-        "target": "deadline",
+        "target": "university_deadlines",
         "discription": (
             "Application and financial aid cut-off dates specifically applicable to international students, including Early Decision (ED / ED II), Early Action (EA / EA II), Regular Decision (RD), and financial aid deadlines (FD). Highlight earlier priority deadlines mandated for international students to allow sufficient time for visa and I-20 processing."
         ),
@@ -424,7 +424,7 @@ fields = [
         ),
     },
     {
-        "field": "deadline",
+        "field": "university_deadlines",
         "discription": (
             "Application and financial aid cut-off dates specifically applicable to international students, including Early Decision (ED / ED II), Early Action (EA / EA II), Regular Decision (RD), and financial aid deadlines (FD). Highlight earlier priority deadlines mandated for international students to allow sufficient time for visa and I-20 processing."
         ),
@@ -563,7 +563,7 @@ UNIVERSITY_HUBS = [
             "application platforms, and recommendation letter requirements."
         ),
         "target_fields": [
-            "deadline",
+            "university_deadlines",
             "required_documents",
             "application_url",
             "application_process",
@@ -833,8 +833,10 @@ class ResearchSession:
         entity_type: str = "auto",
         priority_fields: list[str] | None = None,
         existing_data: dict | None = None,
+        cancel_event: threading.Event | None = None,
     ):
         self.job_id = job_id or str(uuid.uuid4())
+        self.cancel_event = cancel_event
         self.start_url = start_url or START_URL
         self.base_domain = (
             urlsplit(self.start_url).netloc.lower().removeprefix("www.")
@@ -1297,7 +1299,7 @@ def load_previous_results(session=None, file_path: str | None = None):
             for k, v in saved.items():
                 if v is not None and v != [] and v != "":
                     if isinstance(v, list):
-                        if k == "deadline" and v and isinstance(v[0], dict):
+                        if k in ("deadline", "university_deadlines") and v and isinstance(v[0], dict):
                             val_str = json.dumps(v)
                         else:
                             val_str = ", ".join(str(item) for item in v)
@@ -1605,6 +1607,8 @@ def save_note(field, value, page=None, session=None):
     """Store one fact. The source URL is stamped by YOUR code, so the model can't invent it."""
     global target_field
     entity_type = session.entity_type if session is not None else "university"
+    if entity_type != "scholarship" and field == "deadline":
+        field = "university_deadlines"
     valid_fields = get_note_fields(entity_type)
     if field not in valid_fields:
         return f"error: unknown field '{field}'. Use one of: {', '.join(valid_fields)}"
@@ -1763,7 +1767,7 @@ def save_results(session=None):
             "fields": [],
             "minimum_gpa": None,
             "max_age": None,
-            "deadline": [],
+            "university_deadlines": [],
             "required_documents": [],
             "application_url": None,
             "application_process": None,
@@ -1801,7 +1805,7 @@ def save_results(session=None):
         for note in active_notes:
             field = note["field"]
             value = note["value"]
-            if field == "deadline":
+            if field in ("deadline", "university_deadlines"):
                 deadline_notes.append(str(value))
                 continue
             elif isinstance(result.get(field), list):
@@ -1819,9 +1823,9 @@ def save_results(session=None):
                 result[field] = value
 
         if deadline_notes:
-            result["deadline"] = parse_deadlines_with_llm(deadline_notes)
+            result["university_deadlines"] = parse_deadlines_with_llm(deadline_notes)
         else:
-            result["deadline"] = []
+            result["university_deadlines"] = []
 
     from db import save_job_result
 

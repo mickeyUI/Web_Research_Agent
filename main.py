@@ -1,17 +1,48 @@
+import asyncio
+import json
+import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from db import create_job, get_job, init_db, mark_stale_jobs_failed
+from db import cancel_job, create_job, get_job, init_db, mark_stale_jobs_failed
 from helper_functions import previous_result
 from playwright_tools import start_researching
 
 executor = ThreadPoolExecutor(max_workers=3)
+ACTIVE_JOBS: dict[str, dict] = {}
+ACTIVE_JOBS_LOCK = threading.Lock()
+
+
+# Tracks an active job's Future and cancel_event and cleans up automatically when finished.
+def _submit_job(job_id: str, **kwargs) -> None:
+    cancel_event = threading.Event()
+    with ACTIVE_JOBS_LOCK:
+        ACTIVE_JOBS[job_id] = {"future": None, "cancel_event": cancel_event}
+
+    future = executor.submit(
+        start_researching,
+        job_id=job_id,
+        cancel_event=cancel_event,
+        **kwargs,
+    )
+    with ACTIVE_JOBS_LOCK:
+        if job_id in ACTIVE_JOBS:
+            ACTIVE_JOBS[job_id]["future"] = future
+
+    # Removes the job entry from ACTIVE_JOBS once execution finishes or is cancelled.
+    def _cleanup(_fut):
+        with ACTIVE_JOBS_LOCK:
+            ACTIVE_JOBS.pop(job_id, None)
+
+    future.add_done_callback(_cleanup)
 
 
 # Initializes SQLite job storage on startup and cleanly shuts down the worker pool on exit.
@@ -61,12 +92,11 @@ async def research_endpoint(payload: ResearchRequest):
         mode="extract",
         entity_type=payload.entity_type,
     )
-    executor.submit(
-        start_researching,
+    _submit_job(
+        job_id=job_id,
         target_url=payload.url,
         college_name=payload.college_name,
         fresh=payload.fresh,
-        job_id=job_id,
         mode="extract",
         entity_type=payload.entity_type,
         priority_fields=payload.priority_fields,
@@ -85,12 +115,11 @@ async def verify_endpoint(payload: VerifyRequest):
         mode="verify",
         entity_type=payload.entity_type,
     )
-    executor.submit(
-        start_researching,
+    _submit_job(
+        job_id=job_id,
         target_url=payload.url,
         college_name=payload.college_name,
         fresh=True,
-        job_id=job_id,
         mode="verify",
         entity_type=payload.entity_type,
         priority_fields=payload.fields_to_verify,
@@ -99,13 +128,86 @@ async def verify_endpoint(payload: VerifyRequest):
     return job
 
 
-# Polls SQLite for the status, progress, and final result of a queued/running research or verification job.
-@app.get("/get_results")
-async def get_research_result(job_id: str):
+# Cancels a queued or running research/verification job by job_id.
+@app.post("/cancel")
+async def cancel_endpoint(job_id: str):
     job = get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
-    return job
+
+    if job.get("status") in ("completed", "failed", "cancelled"):
+        return job
+
+    with ACTIVE_JOBS_LOCK:
+        entry = ACTIVE_JOBS.get(job_id)
+
+    if entry is not None:
+        entry["cancel_event"].set()
+        future = entry.get("future")
+        if future is not None:
+            future.cancel()
+
+    updated = cancel_job(job_id)
+    return updated or {"job_id": job_id, "status": "cancelled"}
+
+
+# Formats a Server-Sent Event (SSE) frame with event name and JSON payload.
+def _format_sse(event_name: str, payload: dict) -> str:
+    return f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+# Streams live job progress via Server-Sent Events and pushes the final result once saved to SQLite.
+@app.get("/get_results")
+async def get_research_result(job_id: str, request: Request):
+    initial_job = get_job(job_id)
+    if initial_job is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+
+    # Async generator that watches SQLite for progress updates and emits the final completed/failed event.
+    async def event_stream():
+        last_signature = None
+        last_heartbeat = time.monotonic()
+
+        while True:
+            if await request.is_disconnected():
+                break
+
+            job = get_job(job_id)
+            if job is None:
+                yield _format_sse("failed", {"job_id": job_id, "error": "Job not found."})
+                break
+
+            status = job.get("status")
+            if status == "completed":
+                yield _format_sse("completed", job)
+                break
+            if status == "failed":
+                yield _format_sse("failed", job)
+                break
+            if status == "cancelled":
+                yield _format_sse("cancelled", job)
+                break
+
+            signature = (status, json.dumps(job.get("progress"), sort_keys=True))
+            if signature != last_signature:
+                last_signature = signature
+                last_heartbeat = time.monotonic()
+                yield _format_sse("progress", job)
+            elif time.monotonic() - last_heartbeat >= 15.0:
+                last_heartbeat = time.monotonic()
+                yield ": keepalive\n\n"
+
+            await asyncio.sleep(0.4)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # Returns a previously saved result by job_id, or the most recent completed result if omitted.

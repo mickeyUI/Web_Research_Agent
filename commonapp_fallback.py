@@ -476,7 +476,7 @@ Common App Page Text:
 
             if isinstance(value, bool):
                 val_str = "true" if value else "false"
-            elif field_name == "deadline" and isinstance(value, list):
+            elif field_name in ("deadline", "university_deadlines") and isinstance(value, list):
                 val_str = json.dumps(value)
             elif isinstance(value, (list, dict)):
                 val_str = (
