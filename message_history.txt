@@ -6612,3 +6612,286 @@ Next Action: Call get_links and pick links that lead to the remaining missing fi
 
 ---------------------=========================--------------------------------==========================------------------------
     
+        report---2026-12-11 16:46:27.158577
+        [{'role': 'system', 'content': 'You are the navigation agent for a university admissions and scholarship research system.\nYour job is to explore the university website to accomplish the active Research Hub Mission.\n\nYour workflow:\n1. Call `scanAndExtract` on the current page to extract all admissions and financial information present.\n2. If the result lists "Interactive buttons found on this page", call `clickButton(btn_id)` ONLY if the button label is specifically relevant to the missing fields (e.g. FAQ or Requirements tabs). Otherwise, proceed directly to get_links.\n3. Call `get_links` to view prioritized candidate links on the current page.\n4. Pick the most promising link for the active Research Hub Mission and call `openPage` with its `link_id` (or pass a direct URL string to `openPage` if you know the exact URL).\n\nAdditional rules:\n- Stay focused on the active Research Hub Mission (e.g. explore the admissions section thoroughly before moving to financial aid).\n- Consider hierarchical paths: admissions requirements, testing, and deadlines are typically under /admission, /apply, or /international.\n- Skip irrelevant links (e.g. athletics, news, alumni magazine, social media, general student logins).\n- Skip pages already listed under "Recently Visited URLs" — jump to the most relevant unvisited link instead.\n- When all fields across the hub or site have been investigated, call `save_results`.\n\nUse only the provided tools: `scanAndExtract`, `clickButton`, `get_links`, `openPage`, `save_results`, `call_user`.'}, {'role': 'user', 'content': "Active Research Hub Mission: 'Academics, Overview & Campus Locations Hub'\nMission Objective: Navigate to and explore the About, Academics, Degree Programs/Majors, Campus Locations, and Profile pages. Find: official university name, country located, campus locations, university classification/type, degree levels offered, academic fields/majors available, eligible countries, and notable accolades.\nStarting URL: https://www.aau.edu.et/\n\n## Priority Missing Fields for This Hub:\nuniversity_type\n\n## Other Missing Fields Across Site:\nminimum_gpa, required_documents, application_url, number_of_recommendation_letters_required, essays_required, financial_aid_policy, tuition_waiver_threshold, accepted_application_platform, application_fee, minimum_standardized_test_scores, funding_type, annual_tuition_coverage_cost, recommendation_letter_types, need_blind, sat_required, english_proficiency_required, accepted_english_proficiency_tests, age_restrictions, program_delivery_mode\n\n## Already Found (skip navigating solely for these):\n  - organization: Addis Ababa University\n  - country_located: Ethiopia\n  - notable_accolades: #1 The best university in East Africa by QS World University Rankings\n  - campus_locations: Sidist Kilo Campus, Science Campus, Sefere Selam Campus\n  - education_levels: undergraduate, graduate\n  - university_deadlines: Graduate Application Opens: August 01\n  - fields: over 65 undergraduate programs and 350+ graduate programs across various discipl\n  - application_process: Rolling Admission for undergraduate applications\n  - eligible_countries: Non-Ethiopian / International applicants are eligible (separate application path\n\n## Recently Visited URLs (skip re-scanning these):\n  - http://admission.aau.edu.et/\n  - https://admission.aau.edu.et/HowToApply\n  - https://admission.aau.edu.et/announcementforapply/undergraduate\n  - https://admission.aau.edu.et/announcementforapply/graduate\n  - https://admission.aau.edu.et/requirements\n  - http://admission.aau.edu.et/\n  - https://admission.aau.edu.et/international\n  - https://admission.aau.edu.et/apply\n  - https://www.aau.edu.et/services\n  - https://admission.aau.edu.et/\n  - https://admission.aau.edu.et/financial-aid\n  - https://www.aau.edu.et/financial-aid\n  - https://www.aau.edu.et/scholarships\n\nBegin: call `scanAndExtract`, then `get_links`, then `openPage` ? all in this turn."}, ChatCompletionMessage(content=None, role='assistant', annotations=None, executed_tools=None, function_call=None, reasoning="We need to start at starting URL https://www.aau.edu.et/. We should call scanAndExtract then get_links then open most promising link for Academics etc.\n\nWe need to collect missing field university_type. Likely need to find classification (public university). Let's scan page.", tool_calls=[ChatCompletionMessageToolCall(id='fc_e57bc0c6-cf0a-4c43-a87a-96ec8c3253b9', function=Function(arguments='{"url":"https://www.aau.edu.et/"}', name='scanAndExtract'), type='function')]), {'role': 'tool', 'tool_call_id': 'fc_e57bc0c6-cf0a-4c43-a87a-96ec8c3253b9', 'content': "[Extraction Summary on /]\nNewly saved on this page (1 field(s)):\n  - university_type: Flagship Research University\n\nStill missing in 'Academics, Overview & Campus Locations Hub' (0):\n  (All fields in this hub found!)\n\nNext Action: Call get_links and pick links that lead to the remaining missing fields above."}]
+        
+        saved notes -----
+
+            [{'field': 'organization', 'value': 'Addis Ababa University', 'source': 'https://www.aau.edu.et/'}, {'field': 'country_located', 'value': 'Ethiopia', 'source': 'https://www.aau.edu.et/'}, {'field': 'notable_accolades', 'value': '#1 The best university in East Africa by QS World University Rankings', 'source': 'https://www.aau.edu.et/'}, {'field': 'campus_locations', 'value': 'Sidist Kilo Campus, Science Campus, Sefere Selam Campus', 'source': 'https://www.aau.edu.et/'}, {'field': 'education_levels', 'value': 'undergraduate, graduate', 'source': 'https://www.aau.edu.et/'}, {'field': 'university_deadlines', 'value': 'GAT application Opens: June 06', 'source': 'https://admission.aau.edu.et/'}, {'field': 'university_deadlines', 'value': 'GAT application Deadline: August 11', 'source': 'https://admission.aau.edu.et/'}, {'field': 'university_deadlines', 'value': 'Graduate Application Opens: August 01', 'source': 'https://admission.aau.edu.et/'}, {'field': 'university_deadlines', 'value': 'Graduate Application Deadline: August 18', 'source': 'https://admission.aau.edu.et/'}, {'field': 'fields', 'value': 'over 65 undergraduate programs and 350+ graduate programs across various disciplines', 'source': 'https://admission.aau.edu.et/'}, {'field': 'application_process', 'value': 'Rolling Admission for undergraduate applications', 'source': 'https://admission.aau.edu.et/'}, {'field': 'eligible_countries', 'value': 'Non-Ethiopian / International applicants are eligible (separate application path from Ethiopian applicants using NI(Fayda))', 'source': 'https://admission.aau.edu.et/HowToApply'}, {'field': 'university_deadlines', 'value': 'GAT application Opens: June 06', 'source': 'https://admission.aau.edu.et/'}, {'field': 'university_deadlines', 'value': 'GAT application Deadline: August 11', 'source': 'https://admission.aau.edu.et/'}, {'field': 'university_deadlines', 'value': 'Graduate Application Opens: August 01', 'source': 'https://admission.aau.edu.et/'}, {'field': 'university_type', 'value': 'Flagship Research University', 'source': 'https://www.aau.edu.et/'}]
+
+        visited Links ===============
+        
+            ['http://admission.aau.edu.et/', 'https://admission.aau.edu.et/HowToApply', 'https://admission.aau.edu.et/announcementforapply/undergraduate', 'https://admission.aau.edu.et/announcementforapply/graduate', 'https://admission.aau.edu.et/requirements', 'http://admission.aau.edu.et/', 'https://admission.aau.edu.et/international', 'https://admission.aau.edu.et/apply', 'https://www.aau.edu.et/services', 'https://admission.aau.edu.et/', 'https://admission.aau.edu.et/financial-aid', 'https://www.aau.edu.et/financial-aid', 'https://www.aau.edu.et/scholarships']
+            
+        page history ==================
+        
+            [{'kept': "SEEK WISDOM, ELEVATE YOUR INTELLECT AND SERVE HUMANITY\n\nAAU provides an exceptional educational experience to all students that prepares them for successful completion, employability and job creation.\n\nPortal\nStudy at AAU\nEthiopia's Premier Flagship Research University\n\nAAU is a leader in developing transdisciplinary solutions to social, economic, political, and environmental challenges.\n\nResearch\nPublications\nCreating Impact through Industry Engagement\n\nAs a dynamic resource with nationally prestigious academic programs and research projects, AAU partners with industry offering numerous solutions to real and pressing problems.\n\nStudy at AAU\nState-of-the-Art Clinical Services\n\nTikur Anbessa Specialized Hospital is the largest referral hospital in Ethiopia serving over a million patients from across the country annually.\n\nView Services\n\nPrevious slide\n\nNext slide\n\nStatistics\n\nOur Impact in Numbers\n\nView all\n\nAAU Notable Alumni\n\nOur university has produced numerous notable alumni\n\nView List\n\n#1\n\nThe best university in East Africa\n\nQS World University Rankings,\n278 K+\n\nAll Time Graduates\n\nMore than 208k+ Graduates\n\n12 K+\n\nLeaders in Research\n\n12,293 Scholarly Outputs Since 2014\n\nQUICK LINKS :\n\nLIBRARY\n\nE-LEARNING\n\nCAMPUS LIFE\n\nALUMNI\n\nMEET OUR STAFF\n\nEXPLORE LIFE AT AAU\n\nCAMPUS LIFE\n\nEvery Campus\n\nEvents and Activities\n\nOur students engage in events, activities, and clubs year-round across all campuses. From holiday celebrations to club involvement and voluntary work, we offer plenty of opportunities to socialize.\n\nView Gallery\n\nSidist Kilo Campus\n\nAnnual Sports Festival\n\nExperience the spirit of competition and community at AAU's Annual Sports Festival, celebrating excellence in student athletics and intercollegiate unity.\n\nView Gallery\n\nFACILITIES\n\nEvery Campus\n\nAAU Libraries\n\nThe Addis Ababa University Libraries support academic growth with a vast collection of resources, study spaces, and research services for students and faculty.\n\nLearn More\n\nSidist Kilo Hostel\n\nHostel and Canteen\n\nWe provide a variety of housing and dining options based on eligibility criteria set by AAU's regulations and policies\n\nLearn More\n\nAAU MUSEUMS\n\nIES, Sidist Kilo Campus\n\nEthnographic Museum\n\nEthiopia's first university museum dating back to the early 1950s, rich with huge collections of artifacts, traditional tools and equipment, historical heritages, and many more.\n\nView Gallery\n\nScience Campus\n\nNational Herbarium\n\nThe National Herbarium is rich with large collections of mummified plants and wild animals, including those that are endemic to Ethiopia.\n\nView Gallery\n\nPrevious slide\n\nNext slide\n\nLatest News\n\nWhat's New\n\nAddis Ababa University and Ethio-Djibouti Railway to Co-host International Railway Convention\n\nAddis Ababa University (AAU), through its African Railway Center of Excellence (ARCE), will co-host the Addis International Railway Convention (AIRC 2027) with the Ethio-Djibouti Railway in Addis Ababa from 15 to 17 February 2027.\n\nThe convention will bring together policymakers, railway operators, regulators, investors and researchers to discuss how African countries can strengthen cross-border rail links and improve regional trade corridors. In line with the African Union’s Agenda 2063 and the objectives of the African Continental Free Trade Area (AfCFTA), participants will also discuss infrastructure financing, technology transfer and professional training in the railway sector.\n\nAt policy and investment forums, participants will examine how countries can align railway standards and attract investment in regional corridors. Technology exhibitions will connect suppliers and contractors with railway operators, government delegations and investors. Technical workshops and site visits will focus on railway operations and workforce skills.\n\nResearchers will present peer-reviewed studies on railway infrastructure, electrification, signalling, safety and the use of artificial intelligence in rail operations. The organisers plan to publish accepted papers in the convention proceedings. AAU’s ZEDE Journal will consider selected papers for publication.\n\nARCE began under the second phase of the World Bank’s Africa Centers of Excellence programme and supports railway education, research and professional training. Ethiopia and Djibouti jointly own the Ethio-Djibouti Railway, which carries passengers and freight along a 756-kilometre electrified line linking Ethiopia to Djibouti’s ports.\n\nDec 08, 2026\n\nAAU and KAMA Partner to Bring Local Innovations to Market\n\nDec 07, 2026\n\nAddis Ababa University Opens the 2026 Addis Literature Festival\n\nDec 04, 2026\n\nAddis Ababa University Marks World AIDS Day with a Call for Accessibility and Inclusive HIV Prevention\n\nDec 02, 2026\n\nVIEW MORE NEWS\n\nCampuses\n\nExplore our Campuses\nSEFERE SELAM CAMPUS\n\nSefere Selam Campus is a hub of research and medical training centers offering qualifications in several domains.\n\nExplore this Campus\n\nNext slide\n\nFEATURED PARTNERS\n\nIf you are interested in becoming a partner, please feel free to contact us.\n\nthe Belgian Development Cooperation\n\nThe academic partnership in research and capacity-building between Addis Ababa University (AAU) and University of Antwerp Belgium (UAntwerp) supported by the Flemish Interuniversity Council (VLIR-UOS) and the Belgian Development Cooperation reaches its highest qualitative phase with the CARES Circular Economy Project (2024–2029).\n\nView all\n\nAnnouncements\nExternal Vacancy Announcement\nDec 07, 2026\nCall for applications for admission to graduate programs for the Second Semester of 2026/27 (2019 E.C.) Academic Year\nDec 03, 2026\nAAU Connect Volume XX celebrates Student Innovation in Motion\nNov 30, 2026\nExternal Vaccancy Announcement\nNov 20, 2026\nFor Addis Ababa University undergraduate students\nNov 15, 2026\n\nView all\n\nSUBSCRIBE TO OUR NEWSLETTER.\n\nSubscribe", 'droped': ''}, {'kept': "Since 1950\n•\nAfrica's Top University\nSeek Wisdom,\nElevate Your Intellect\nand Serve Humanity\n\nAAU provides an exceptional educational experience to all students that prepares them for successful completion, employability and job creation.\n\nApply For Postgraduate\nApply For Undergraduate\nDiscover More\n#1\nin Ethiopia\nTop\nin Africa\n65+\nUndergraduate Programs\n350+\nGraduate Programs\n35K+\nActive Students\n75+\nYears of Excellence\nAdmission Pathways\n\nChoose your academic journey and join a legacy of excellence.\n\nClosed\nGraduate\n\nMaster's and doctoral candidates pursuing advanced research and specialization.\n\n350+ Programs\nFemale And DisablitiyScholarship\nClosed\nUndergraduate\n\nFirst-year and transfer applicants seeking bachelor's degrees across 65+ programs.\n\n65+ Programs\nScholarships Available\nRolling Admission\nClosed\nImportant Deadlines\n\nPlan your application with our key dates and deadlines.\n\nJune\n06\nGraduate\nGAT application Opens\nAug\n11\nGraduate\nGAT application Deadline\nAug\n01\nGraduate\nGraduate Application Opens\nAug\n18\nGraduate\nGraduate Application Deadline\nStart Your Journey\n\nJoin the ranks of Africa's finest scholars and leaders.\n\nApply For Postgraduate\nApply For Undergraduate\nLearn How to Apply", 'droped': ''}, {'kept': "Application Process\n\nFollow these simple steps to complete your application successfully.\n\n1\nCreate an Applicant Account\n\nUse NI(Fayda) for Ethiopian applicants or choise International appicants for Non Ethiopian's.\n\n2\nComplete Academic Profile\n\nSave your academic qualifications and personal information.\n\n3\nApply for Regular or Extension admission Type\n\nSelect your desired program from available announcements.\n\n4\nChoose Cost-sharing Sponsorship or Self-Sponsorship on the Financing Your Study form\n\nthis for regular admission.\n\n5\nUpload Documents\n\nSubmit all required supporting documents.\n\n6\nComplete Payment\n\nProcess your application fee securely online.\n\n7\nTrack Application Status\n\nMonitor your admission progress in real-time.\n\nReady to Apply?\n\nChoose your program level\n\nClosed\nGraduate\n\nMaster's & PhD programs\n\nApply Now\nClosed\nUndergraduate\n\nBachelor's degree programs\n\nApply Now\n*\n33K+\nStudents\n350+\nPrograms", 'droped': ''}, {'kept': 'Announcements\n0\nNo Active Announcement right now!', 'droped': ''}, {'kept': 'Announcements\n0\nNo Active Announcement right now!', 'droped': ''}, {'kept': 'Announcements\n0\nNo Active Announcement right now!', 'droped': ''}, {'kept': '500\nSERVER ERROR', 'droped': ''}, {'kept': "Since 1950\n•\nAfrica's Top University\nSeek Wisdom,\nElevate Your Intellect\nand Serve Humanity\n\nAAU provides an exceptional educational experience to all students that prepares them for successful completion, employability and job creation.\n\nApply For Postgraduate\nApply For Undergraduate\nDiscover More\n#1\nin Ethiopia\nTop\nin Africa\n65+\nUndergraduate Programs\n350+\nGraduate Programs\n35K+\nActive Students\n75+\nYears of Excellence\nAdmission Pathways\n\nChoose your academic journey and join a legacy of excellence.\n\nClosed\nGraduate\n\nMaster's and doctoral candidates pursuing advanced research and specialization.\n\n350+ Programs\nFemale And DisablitiyScholarship\nClosed\nUndergraduate\n\nFirst-year and transfer applicants seeking bachelor's degrees across 65+ programs.\n\n65+ Programs\nScholarships Available\nRolling Admission\nClosed\nImportant Deadlines\n\nPlan your application with our key dates and deadlines.\n\nJune\n06\nGraduate\nGAT application Opens\nAug\n11\nGraduate\nGAT application Deadline\nAug\n01\nGraduate\nGraduate Application Opens\nAug\n18\nGraduate\nGraduate Application Deadline\nStart Your Journey\n\nJoin the ranks of Africa's finest scholars and leaders.\n\nApply For Postgraduate\nApply For Undergraduate\nLearn How to Apply", 'droped': ''}, {'kept': '500\nSERVER ERROR', 'droped': ''}, {'kept': "SEEK WISDOM, ELEVATE YOUR INTELLECT AND SERVE HUMANITY\n\nAAU provides an exceptional educational experience to all students that prepares them for successful completion, employability and job creation.\n\nPortal\nStudy at AAU\nEthiopia's Premier Flagship Research University\n\nAAU is a leader in developing transdisciplinary solutions to social, economic, political, and environmental challenges.\n\nResearch\nPublications\nCreating Impact through Industry Engagement\n\nAs a dynamic resource with nationally prestigious academic programs and research projects, AAU partners with industry offering numerous solutions to real and pressing problems.\n\nStudy at AAU\nState-of-the-Art Clinical Services\n\nTikur Anbessa Specialized Hospital is the largest referral hospital in Ethiopia serving over a million patients from across the country annually.\n\nView Services\n\nPrevious slide\n\nNext slide\n\nStatistics\n\nOur Impact in Numbers\n\nView all\n\nAAU Notable Alumni\n\nOur university has produced numerous notable alumni\n\nView List\n\n#0\n\nThe best university in East Africa\n\nQS World University Rankings,\n87 K+\n\nAll Time Graduates\n\nMore than 208k+ Graduates\n\n4 K+\n\nLeaders in Research\n\n12,293 Scholarly Outputs Since 2014\n\nQUICK LINKS :\n\nLIBRARY\n\nE-LEARNING\n\nCAMPUS LIFE\n\nALUMNI\n\nMEET OUR STAFF\n\nEXPLORE LIFE AT AAU\n\nCAMPUS LIFE\n\nEvery Campus\n\nEvents and Activities\n\nOur students engage in events, activities, and clubs year-round across all campuses. From holiday celebrations to club involvement and voluntary work, we offer plenty of opportunities to socialize.\n\nView Gallery\n\nSidist Kilo Campus\n\nAnnual Sports Festival\n\nExperience the spirit of competition and community at AAU's Annual Sports Festival, celebrating excellence in student athletics and intercollegiate unity.\n\nView Gallery\n\nFACILITIES\n\nEvery Campus\n\nAAU Libraries\n\nThe Addis Ababa University Libraries support academic growth with a vast collection of resources, study spaces, and research services for students and faculty.\n\nLearn More\n\nSidist Kilo Hostel\n\nHostel and Canteen\n\nWe provide a variety of housing and dining options based on eligibility criteria set by AAU's regulations and policies\n\nLearn More\n\nAAU MUSEUMS\n\nIES, Sidist Kilo Campus\n\nEthnographic Museum\n\nEthiopia's first university museum dating back to the early 1950s, rich with huge collections of artifacts, traditional tools and equipment, historical heritages, and many more.\n\nView Gallery\n\nScience Campus\n\nNational Herbarium\n\nThe National Herbarium is rich with large collections of mummified plants and wild animals, including those that are endemic to Ethiopia.\n\nView Gallery\n\nPrevious slide\n\nNext slide\n\nLatest News\n\nWhat's New\n\nNo news available\n\nCampuses\n\nExplore our Campuses\n\nAAU in motion\n\nUpcoming Events\nView all\nAnnouncements\n\nView all\n\nSUBSCRIBE TO OUR NEWSLETTER.\n\nSubscribe", 'droped': ''}, {'kept': "Services\n\nAAU provides a broad range of services that include clinical, entrepreneurial support, publishing, book sales, ICT, sports, museum, art and culture services.\n\nOverview\n\nA wide variety of services and tools are available across AAU’s campuses to assist students, faculty and staff with teaching, learning, catering, medical, digital, business and a broad range of other services.\n\nAAU Services\nTikur Anbessa Specialized Hospital (TASH)\n\nAAU Museums\n\nBook Center\n\nThe Addis Ababa University Book Center, founded in 1984 G.C., has played a crucial role in supporting academic growth and providing essential resources to the university community. Over the years, it has grown into a vital hub for educational publications, stationery, and other services.\n\nAAU Startups\n\nAAU Community Radio\n\nICT\n\nSports and Recreation\n\nAshenafi Kebede Performance Arts Center\n\nE-learning Coordination Unit\n\nWhat's New in Services\n\nDr. Jonse Bane Appointed to the National Bank of Ethiopia’s Monetary Policy Committee\n\nMar 11, 2026\n\nView all\n\nAnnouncements\nExternal Vacancy Announcement\nDec 07, 2026\nCall for applications for admission to graduate programs for the Second Semester of 2026/27 (2019 E.C.) Academic Year\nDec 03, 2026\nAAU Connect Volume XX celebrates Student Innovation in Motion\nNov 30, 2026\nExternal Vaccancy Announcement\nNov 20, 2026\nFor Addis Ababa University undergraduate students\nNov 15, 2026\n\nView all\n\nSUBSCRIBE TO OUR NEWSLETTER.\n\nSubscribe", 'droped': ''}, {'kept': "Since 1950\n•\nAfrica's Top University\nSeek Wisdom,\nElevate Your Intellect\nand Serve Humanity\n\nAAU provides an exceptional educational experience to all students that prepares them for successful completion, employability and job creation.\n\nApply For Postgraduate\nApply For Undergraduate\nDiscover More\n#1\nin Ethiopia\nTop\nin Africa\n65+\nUndergraduate Programs\n350+\nGraduate Programs\n35K+\nActive Students\n75+\nYears of Excellence\nAdmission Pathways\n\nChoose your academic journey and join a legacy of excellence.\n\nClosed\nGraduate\n\nMaster's and doctoral candidates pursuing advanced research and specialization.\n\n350+ Programs\nFemale And DisablitiyScholarship\nClosed\nUndergraduate\n\nFirst-year and transfer applicants seeking bachelor's degrees across 65+ programs.\n\n65+ Programs\nScholarships Available\nRolling Admission\nClosed\nImportant Deadlines\n\nPlan your application with our key dates and deadlines.\n\nJune\n06\nGraduate\nGAT application Opens\nAug\n11\nGraduate\nGAT application Deadline\nAug\n01\nGraduate\nGraduate Application Opens\nAug\n18\nGraduate\nGraduate Application Deadline\nStart Your Journey\n\nJoin the ranks of Africa's finest scholars and leaders.\n\nApply For Postgraduate\nApply For Undergraduate\nLearn How to Apply", 'droped': ''}, {'kept': '500\nSERVER ERROR', 'droped': ''}, {'kept': '404\nPage Not Found\n\nOops! The page you are looking for does not exist.\n\nGo back to home\n\nSUBSCRIBE TO OUR NEWSLETTER.\n\nSubscribe', 'droped': ''}, {'kept': "SEEK WISDOM, ELEVATE YOUR INTELLECT AND SERVE HUMANITY\n\nAAU provides an exceptional educational experience to all students that prepares them for successful completion, employability and job creation.\n\nPortal\nStudy at AAU\nEthiopia's Premier Flagship Research University\n\nAAU is a leader in developing transdisciplinary solutions to social, economic, political, and environmental challenges.\n\nResearch\nPublications\nCreating Impact through Industry Engagement\n\nAs a dynamic resource with nationally prestigious academic programs and research projects, AAU partners with industry offering numerous solutions to real and pressing problems.\n\nStudy at AAU\nState-of-the-Art Clinical Services\n\nTikur Anbessa Specialized Hospital is the largest referral hospital in Ethiopia serving over a million patients from across the country annually.\n\nView Services\n\nPrevious slide\n\nNext slide\n\nStatistics\n\nOur Impact in Numbers\n\nView all\n\nAAU Notable Alumni\n\nOur university has produced numerous notable alumni\n\nView List\n\n#0\n\nThe best university in East Africa\n\nQS World University Rankings,\n127 K+\n\nAll Time Graduates\n\nMore than 208k+ Graduates\n\n5 K+\n\nLeaders in Research\n\n12,293 Scholarly Outputs Since 2014\n\nQUICK LINKS :\n\nLIBRARY\n\nE-LEARNING\n\nCAMPUS LIFE\n\nALUMNI\n\nMEET OUR STAFF\n\nEXPLORE LIFE AT AAU\n\nCAMPUS LIFE\n\nEvery Campus\n\nEvents and Activities\n\nOur students engage in events, activities, and clubs year-round across all campuses. From holiday celebrations to club involvement and voluntary work, we offer plenty of opportunities to socialize.\n\nView Gallery\n\nSidist Kilo Campus\n\nAnnual Sports Festival\n\nExperience the spirit of competition and community at AAU's Annual Sports Festival, celebrating excellence in student athletics and intercollegiate unity.\n\nView Gallery\n\nFACILITIES\n\nEvery Campus\n\nAAU Libraries\n\nThe Addis Ababa University Libraries support academic growth with a vast collection of resources, study spaces, and research services for students and faculty.\n\nLearn More\n\nSidist Kilo Hostel\n\nHostel and Canteen\n\nWe provide a variety of housing and dining options based on eligibility criteria set by AAU's regulations and policies\n\nLearn More\n\nAAU MUSEUMS\n\nIES, Sidist Kilo Campus\n\nEthnographic Museum\n\nEthiopia's first university museum dating back to the early 1950s, rich with huge collections of artifacts, traditional tools and equipment, historical heritages, and many more.\n\nView Gallery\n\nScience Campus\n\nNational Herbarium\n\nThe National Herbarium is rich with large collections of mummified plants and wild animals, including those that are endemic to Ethiopia.\n\nView Gallery\n\nPrevious slide\n\nNext slide\n\nLatest News\n\nWhat's New\n\nNo news available\n\nCampuses\n\nExplore our Campuses\n\nAAU in motion\n\nUpcoming Events\nView all\nAnnouncements\n\nView all\n\nSUBSCRIBE TO OUR NEWSLETTER.\n\nSubscribe", 'droped': ''}]
+            
+        navigation reasoning ===============================
+        
+            We need to start at starting URL https://www.aau.edu.et/. Call scanAndExtract, then get_links, then choose most promising link. We'll do in one turn multiple calls? We can chain calls. First scanAndExtract.. function response: [Extraction Summary on /]
+Newly saved on this page (5 field(s)):
+  - organization: Addis Ababa University
+  - country_located: Ethiopia
+  - notable_accolades: #1 The best university in East Africa by QS World University Rankings
+  - campus_locations: Sidist Kilo Campus, Science Campus, Sefere Selam Campus
+  - education_levels: undergraduate, graduate
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (14):
+  university_deadlines, required_documents, application_url, application_process, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Now get_links.. function response: id | label | path
+33 | Documents | /documents | footer
+1 | Portal | /
+22 | For Addis Ababa University undergraduate students Nov 15, 20 | /announcements/detail?title=For~Addis~Ababa~University~undergraduate~students
+24 | Contact us | /contactus | footer
+2 | Study at AAU | /
+3 | Research | /research
+4 | Publications | /publications
+5 | View Services | /services
+6 | View all | /statistics
+7 | View List | /alumni
+8 | LIBRARY | /library
+9 | E-LEARNING | /
+10 | CAMPUS LIFE | /campus_life
+11 | ALUMNI | /
+12 | MEET OUR STAFF | /staffs
+13 | View Gallery | /gallery/STUDENT_LIFE
+14 | Learn More | /studentsCorner
+15 | View Gallery | /gallery/OTHERS
+16 | AAU and KAMA Partner to Bring Local Innovations to Market De | /news/detail?title=AAU~and~KAMA~Partner~to~Bring~Local~Innovations~to~Market
+17 | Addis Ababa University Opens the 2026 Addis Literature Festi | /news/detail?title=Addis~Ababa~University~Opens~the~2026~Addis~Literature~Festival
+18 | View all | /partners
+19 | External Vacancy Announcement Dec 07, 2026 | /announcements/detail?title=External~Vacancy~Announcement
+20 | AAU Connect Volume XX celebrates Student Innovation in Motio | /announcements/detail?title=AAU~Connect~Volume~XX~celebrates~Student~Innovation~in~Motion
+21 | External Vaccancy Announcement Nov 20, 2026 | /announcements/detail?title=External~Vaccancy~Announcement
+23 | View all | /announcements
+25 | Media Gallery | /gallery | footer
+26 | Emergency Services | /emergencyservices | footer
+27 | Archive | /archives | footer
+28 | History | /history | footer
+29 | Leadership | /AAU-leadership | footerWe need admissions related pages. None obvious. Maybe "Study at AAU" is link id 2 with path "/". That's just home? Might have subpages. Could click maybe there is a dropdown not captured. We may need to explore "Study at AAU". Let's open that.. function response: navigated to link: http://admission.aau.edu.et/We are now on admission subdomain likely. Need to scan and extract.. function response: [Extraction Summary on /]
+Newly saved on this page (6 field(s)):
+  - university_deadlines: GAT application Opens: June 06
+  - university_deadlines: GAT application Deadline: August 11
+  - university_deadlines: Graduate Application Opens: August 01
+  - university_deadlines: Graduate Application Deadline: August 18
+  - fields: over 65 undergraduate programs and 350+ graduate programs across various discipl
+  - application_process: Rolling Admission for undergraduate applications
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Now get_links for this admission site.. function response: id | label | path
+36 | Apply Now APPLY | /announcementforapply/undergraduate | nav
+35 | Programs | /UndergraduateProgramsOnly | nav
+38 | Apply Now APPLY | /announcementforapply/graduate | nav
+39 | How to Apply | /HowToApply | nav
+37 | Programs | /GraduateProgramsOnly | nav
+40 | Single Sign-in | /redirectToKeycloak | nav
+41 | AAU Helpdesk | /chat/new?source=Admission | footerThe relevant link is "How to Apply" (id 39). Open it.. function response: navigated to link: https://admission.aau.edu.et/HowToApplyNow scan.. function response: [Extraction Summary on /HowToApply]
+Newly saved on this page (1 field(s)):
+  - eligible_countries: Non-Ethiopian / International applicants are eligible (separate application path
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Get links.. function response: id | label | path
+36 | Apply Now APPLY | /announcementforapply/undergraduate | nav
+35 | Programs | /UndergraduateProgramsOnly | nav
+38 | Apply Now APPLY | /announcementforapply/graduate | nav
+42 | አዲስ አበባ ዩኒቨርሲቲ ADDIS ABABA UNIVERSITY | / | nav
+37 | Programs | /GraduateProgramsOnly | nav
+40 | Single Sign-in | /redirectToKeycloak | navApply Now link for undergraduate likely leads to application portal with details like platform, fee, requirements. Let's open link id 36.. function response: navigated to link: https://admission.aau.edu.et/announcementforapply/undergraduateNow scan.. function response: [Extraction Summary on /announcementforapply/undergraduate]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Get links from this page.. function response: id | label | path
+35 | Programs | /UndergraduateProgramsOnly | nav
+38 | Apply Now APPLY | /announcementforapply/graduate | nav
+42 | አዲስ አበባ ዩኒቨርሲቲ ADDIS ABABA UNIVERSITY | / | nav
+37 | Programs | /GraduateProgramsOnly | nav
+40 | Single Sign-in | /redirectToKeycloak | nav
+41 | AAU Helpdesk | /chat/new?source=Admission | footer
+39 | How to Apply | /HowToApply | navMaybe graduate apply page. Open id 38.. function response: navigated to link: https://admission.aau.edu.et/announcementforapply/graduateScan.. function response: [Extraction Summary on /announcementforapply/graduate]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Let's go back to main admission page, maybe there is "Requirements" link. Use get_links from admission home earlier? We have list of 7 links omitted; we need to view them. Could call get_links again now? Already did earlier but omitted. Perhaps need to view all. Could request get_links again with no omission? The tool just returns summary. Maybe need to click "Requirements" button if interactive. Let's scan for interactive buttons on current page (graduate).Call scanAndExtract again to see interactive.But we already scanned. It didn't mention interactive. Maybe there is a tab for "Requirements". Let's go back to /HowToApply page, maybe has sublinks like "Admission Requirements". Use get_links earlier gave 6 links omitted. Let's request get_links again maybe include all? Possibly tool truncates but we can request again and maybe it will show all? Try get_links now on HowToApply.. function response: id | label | path
+35 | Programs | /UndergraduateProgramsOnly | nav
+42 | አዲስ አበባ ዩኒቨርሲቲ ADDIS ABABA UNIVERSITY | / | nav
+37 | Programs | /GraduateProgramsOnly | nav
+40 | Single Sign-in | /redirectToKeycloak | nav
+41 | AAU Helpdesk | /chat/new?source=Admission | footer
+36 | Apply Now APPLY | /announcementforapply/undergraduate | nav
+39 | How to Apply | /HowToApply | navNow we see "Programs" maybe not needed. The "How to Apply" page gave eligible_countries. We need required_documents, application_url, etc. Possibly there is a page like "Admission Requirements" not listed. Maybe click "Programs"? Not relevant. Maybe there is a tab on HowToApply page hidden behind buttons. Let's scan for interactive buttons on HowToApply page.Call scanAndExtract on HowToApply again to see interactive buttons list.. function response: [Extraction Summary on /announcementforapply/graduate]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Oops, that seems wrong: it scanned graduate page again? maybe mis. The url parameter didn't change. Possibly the tool mis. But we need to find requirements page. Perhaps there is a link "Requirements" under "How to Apply". Let's view page source? Not possible. Maybe search for "Requirements" via link list: get_links from home maybe includes it but omitted. Let's get links from root site again but maybe with more.We could use search on the site? Not available. Perhaps the admission site has a "Admission Requirements" page under path /admission-requirements or similar. Try opening that directly.Try https://admission.aau.edu.et/requirements. function response: navigated to link: https://admission.aau.edu.et/requirementsNow scan.. function response: [Extraction Summary on /requirements]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Get links on this page.. function response: No usable links found on this page.Maybe the site uses PDFs. Could be a link "Admission Handbook". Let's search for "Admission Handbook" via root link list. Use get_links on root again maybe reveals.We need to request get_links on main admission home again.. function response: No usable links found on this page.It says no usable links, perhaps we are on a page with no nav. Maybe the site uses a menu not captured. Could use clickButton to expand menus. Need to scan for interactive buttons on admission home page. Let's re-open admission home to get buttons.. function response: navigated to link: http://admission.aau.edu.et/Now scan for interactive buttons.We need to call scanAndExtract again; it may list interactive buttons.. function response: [Extraction Summary on /]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.It didn't show interactive buttons. Possibly the site uses static pages not captured. Might need to explore other sections like "International" page. Try URL: https://admission.aau.edu.et/international.. function response: navigated to link: https://admission.aau.edu.et/internationalScan.. function response: [Extraction Summary on /international]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Admissions, Requirements & Deadlines Hub' (12):
+  required_documents, application_url, number_of_recommendation_letters_required, essays_required, accepted_application_platform, application_fee, minimum_gpa, minimum_standardized_test_scores, sat_required, english_proficiency_required, accepted_english_proficiency_tests, recommendation_letter_types
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Maybe there is a PDF "Admission Guide". Could search for .pdf in link list from root. Use get_links on root again? It earlier gave 30 links omitted. We need to view them. Maybe we can request get_links with a parameter? Not available. Could call get_links then maybe it returns a list we can request more? The tool truncated for token saving. Could we request again with a specific link id we suspect? Could guess link id for PDF maybe id 10? But unknown.
+
+Alternative: maybe the required fields are present on the home page of AAU (not admission site) under "Admissions" section. Let's go back to main site root and find "Admissions" link. Use get_links on main site again, maybe we can view partial list. Let's call get_links on main root again.. function response: No usable links found on this page.It says none usable? That seems odd. Maybe the site uses JavaScript, not captured. Could be need to call clickButton on menu. But we didn't see any interactive buttons. Perhaps we need to manually input known URL for AAU admission portal: maybe "https://admission.aau.edu.et/apply". Try that.. function response: navigated to link: https://admission.aau.edu.et/applyWe need to start at starting URL: https://www.aau.edu.et/. We should call scanAndExtract, then get_links. Then pick promising link for financial aid, tuition, etc. Let's do that.. function response: [Extraction Summary on /]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Tuition, Financial Aid & Scholarships Hub' (5):
+  financial_aid_policy, tuition_waiver_threshold, funding_type, annual_tuition_coverage_cost, need_blind
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Now get_links.. function response: id | label | path
+1 | Portal | /
+3 | Research | /research
+4 | Publications | /publications
+5 | View Services | /services
+6 | View all | /statistics
+7 | View List | /alumni
+8 | LIBRARY | /library
+9 | E-LEARNING | /
+10 | CAMPUS LIFE | /campus_life
+11 | ALUMNI | /
+12 | MEET OUR STAFF | /staffs
+13 | View Gallery | /gallery/STUDENT_LIFE
+14 | Learn More | /studentsCorner
+15 | View Gallery | /gallery/OTHERS
+16 | AAU and KAMA Partner to Bring Local Innovations to Market De | /news/detail?title=AAU~and~KAMA~Partner~to~Bring~Local~Innovations~to~Market
+17 | Addis Ababa University Opens the 2026 Addis Literature Festi | /news/detail?title=Addis~Ababa~University~Opens~the~2026~Addis~Literature~Festival
+18 | View all | /partners
+19 | External Vacancy Announcement Dec 07, 2026 | /announcements/detail?title=External~Vacancy~Announcement
+20 | AAU Connect Volume XX celebrates Student Innovation in Motio | /announcements/detail?title=AAU~Connect~Volume~XX~celebrates~Student~Innovation~in~Motion
+21 | External Vaccancy Announcement Nov 20, 2026 | /announcements/detail?title=External~Vaccancy~Announcement
+22 | For Addis Ababa University undergraduate students Nov 15, 20 | /announcements/detail?title=For~Addis~Ababa~University~undergraduate~students
+23 | View all | /announcements
+24 | Contact us | /contactus | footer
+25 | Media Gallery | /gallery | footer
+26 | Emergency Services | /emergencyservices | footer
+27 | Archive | /archives | footer
+28 | History | /history | footer
+29 | Leadership | /AAU-leadership | footer
+30 | Presidents | /presidents | footer
+31 | Overview | /aau-at-a-glance | footerWe need financial aid, tuition, scholarships for international students. The links above are generic. Might need to go to admissions site subdomain (admission.aau.edu.et) but those URLs are already visited and in recently visited list, but we haven't explored their financial pages maybe. However we need to navigate to financial aid page. Possibly under /financial-aid, /scholarships, /tuition-fees, /costs. Not in list. Could be under /services or maybe a dedicated financial aid portal.
+
+Let's open "View Services".. function response: navigated to link: https://www.aau.edu.et/servicesNow scan.. function response: [Extraction Summary on /services]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Tuition, Financial Aid & Scholarships Hub' (5):
+  financial_aid_policy, tuition_waiver_threshold, funding_type, annual_tuition_coverage_cost, need_blind
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Get links on this page.. function response: id | label | path
+43 | Tikur Anbessa Specialized Hospital (TASH) | /pages/AAU-Services/detail?title=Tikur~Anbessa~Specialized~Hospital~(TASH)~
+44 | AAU Museums | /pages/AAU-Services/detail?title=AAU~Museums
+45 | AAU Startups | /pages/AAU-Services/detail?title=AAU~Startups
+46 | AAU Community Radio | /pages/AAU-Services/detail?title=AAU~Community~Radio
+47 | ICT | /pages/AAU-Services/detail?title=ICT
+48 | Sports and Recreation | /pages/AAU-Services/detail?title=Sports~and~Recreation
+49 | Ashenafi Kebede Performance Arts Center | /pages/AAU-Services/detail?title=Ashenafi~Kebede~Performance~Arts~Center~
+50 | E-learning Coordination Unit | /pages/AAU-Services/detail?title=E-learning~Coordination~Unit
+51 | View all | /news
+19 | External Vacancy Announcement Dec 07, 2026 | /announcements/detail?title=External~Vacancy~Announcement
+20 | AAU Connect Volume XX celebrates Student Innovation in Motio | /announcements/detail?title=AAU~Connect~Volume~XX~celebrates~Student~Innovation~in~Motion
+21 | External Vaccancy Announcement Nov 20, 2026 | /announcements/detail?title=External~Vaccancy~Announcement
+22 | For Addis Ababa University undergraduate students Nov 15, 20 | /announcements/detail?title=For~Addis~Ababa~University~undergraduate~students
+23 | View all | /announcements
+24 | Contact us | /contactus | footer
+25 | Media Gallery | /gallery | footer
+26 | Emergency Services | /emergencyservices | footer
+27 | Archive | /archives | footer
+28 | History | /history | footer
+29 | Leadership | /AAU-leadership | footer
+30 | Presidents | /presidents | footer
+31 | Overview | /aau-at-a-glance | footer
+32 | Events | /events | footer
+33 | Documents | /documents | footer
+4 | Publications | /publications | footer
+34 | Programs A to Z | /A-to-Z_listing | footer
+1 | Portal | / | footer
+9 | E-learning | / | footer
+10 | Campus Life | /campus_life | footer
+12 | Staff | /staffs | footerNo financial. Let's consider admission site again but maybe there is a financial aid page not visited. Let's open admission homepage: https://admission.aau.edu.et/ maybe visited but we can still explore deeper pages like scholarships. Let's open that.. function response: navigated to link: https://admission.aau.edu.et/Scan.. function response: [Extraction Summary on /]
+Newly saved on this page (3 field(s)):
+  - university_deadlines: GAT application Opens: June 06
+  - university_deadlines: GAT application Deadline: August 11
+  - university_deadlines: Graduate Application Opens: August 01
+
+Still missing in 'Tuition, Financial Aid & Scholarships Hub' (5):
+  financial_aid_policy, tuition_waiver_threshold, funding_type, annual_tuition_coverage_cost, need_blind
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Get links.. function response: id | label | path
+35 | Programs | /UndergraduateProgramsOnly | nav
+37 | Programs | /GraduateProgramsOnly | nav
+40 | Single Sign-in | /redirectToKeycloak | nav
+41 | AAU Helpdesk | /chat/new?source=Admission | footer
+36 | Apply Now APPLY | /announcementforapply/undergraduate | nav
+38 | Apply Now APPLY | /announcementforapply/graduate | nav
+39 | How to Apply | /HowToApply | navNo financial. Maybe there is a "Financial Aid" link under maybe /financialaid or /scholarships. Not listed. Could be under a "Student Services" area. Let's try navigating to /financial-aid on the domain.Open https://admission.aau.edu.et/financial-aid.. function response: navigated to link: https://admission.aau.edu.et/financial-aidScan.. function response: [Extraction Summary on /financial-aid]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Tuition, Financial Aid & Scholarships Hub' (5):
+  financial_aid_policy, tuition_waiver_threshold, funding_type, annual_tuition_coverage_cost, need_blind
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Get links.. function response: No usable links found on this page.Maybe the financial aid info is under the main university site but in a specific page like /financialaid or /scholarships. Let's try https://www.aau.edu.et/financial-aid.. function response: navigated to link: https://www.aau.edu.et/financial-aidScan.. function response: [Extraction Summary on /financial-aid]
+Newly saved on this page: (None - no new target fields found on this page)
+
+Still missing in 'Tuition, Financial Aid & Scholarships Hub' (5):
+  financial_aid_policy, tuition_waiver_threshold, funding_type, annual_tuition_coverage_cost, need_blind
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.Get links.. function response: id | label | path
+52 | Go back to home | /
+24 | Contact us | /contactus | footer
+25 | Media Gallery | /gallery | footer
+26 | Emergency Services | /emergencyservices | footer
+27 | Archive | /archives | footer
+28 | History | /history | footer
+29 | Leadership | /AAU-leadership | footer
+30 | Presidents | /presidents | footer
+31 | Overview | /aau-at-a-glance | footer
+32 | Events | /events | footer
+33 | Documents | /documents | footer
+4 | Publications | /publications | footer
+34 | Programs A to Z | /A-to-Z_listing | footer
+1 | Portal | / | footer
+9 | E-learning | / | footer
+10 | Campus Life | /campus_life | footer
+12 | Staff | /staffs | footer
+5 | Services | /services | footerNo financial. Perhaps the site doesn't have explicit financial aid info publicly, but maybe there is a "Scholarships" page under /scholarships. Let's try that.. function response: navigated to link: https://www.aau.edu.et/scholarshipsWe need to start at starting URL https://www.aau.edu.et/. We should call scanAndExtract then get_links then open most promising link for Academics etc.
+
+We need to collect missing field university_type. Likely need to find classification (public university). Let's scan page.. function response: [Extraction Summary on /]
+Newly saved on this page (1 field(s)):
+  - university_type: Flagship Research University
+
+Still missing in 'Academics, Overview & Campus Locations Hub' (0):
+  (All fields in this hub found!)
+
+Next Action: Call get_links and pick links that lead to the remaining missing fields above.
+            
+        navigation reasoning ===============================
+        
+            total excution duration: 813.874 or 13 minutes
+
+        navigation token usage ===============================
+                
+            99877
+
+---------------------=========================--------------------------------==========================------------------------
+    

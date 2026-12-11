@@ -11,6 +11,7 @@ from google.genai import errors
 from groq import APIConnectionError, BadRequestError, RateLimitError
 from playwright.sync_api import sync_playwright
 
+from browserbase_utils import start_browser_page
 from commonapp_fallback import run_commonapp_fallback
 from db import cancel_job, complete_job, fail_job, update_job_progress, update_job_status
 from helper_functions import (
@@ -1502,8 +1503,7 @@ def start_researching(
                     },
                 )
             p = sync_playwright().start()
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
+            browser, _, page = start_browser_page(p)
             session.page = page
 
             # Auto-classify entity_type ('university' vs 'scholarship') on landing page if needed
@@ -1939,12 +1939,6 @@ def start_researching(
 
 
 if __name__ == "__main__":
-    # with sync_playwright() as p:
-    #     browser = p.chromium.launch(headless=True)
-    #     page = browser.new_page()
-    #     # Navigate to a URL (waits for the page to load)
-    #     page.goto(START_URL, timeout=60000, wait_until="domcontentloaded")
-    #     print(scanAndExtract())
     print("hi")
     interaction = genai_client.interactions.create(
         model="gemini-3.8-flash",

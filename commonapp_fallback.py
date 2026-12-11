@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from google import genai
 from playwright.sync_api import sync_playwright
 
+from browserbase_utils import start_browser_page
 from helper_functions import (
     NOTE_FIELDS,
     clean_text,
@@ -86,20 +87,35 @@ def is_session_expired() -> bool:
     return True
 
 
-def get_authenticated_context(p, headless: bool = False):
+def get_authenticated_context(p):
     """
-    Returns an authenticated Playwright browser, context, and page.
-    Checks actual token expiry before launching. If expired, prompts for visible login.
+    Returns an authenticated Browserbase browser, context, and page.
+    Checks actual token expiry before prompting for login in the cloud session.
     """
+    browser, context, page = start_browser_page(p)
     expired = is_session_expired()
     if not expired:
         try:
+            with open(SESSION_FILE, "r", encoding="utf-8") as session_file:
+                storage_state = json.load(session_file)
+            cookies = storage_state.get("cookies", [])
+            if cookies:
+                context.add_cookies(cookies)
+            local_storage = {
+                origin["origin"]: origin.get("localStorage", [])
+                for origin in storage_state.get("origins", [])
+                if origin.get("localStorage")
+            }
+            if local_storage:
+                page.add_init_script(
+                    "const storage = "
+                    + json.dumps(local_storage)
+                    + "; for (const item of storage[location.origin] || []) "
+                    + "localStorage.setItem(item.name, item.value);"
+                )
             print(
-                f"[CommonApp] Active session found in '{SESSION_FILE}'. Launching browser..."
+                f"[CommonApp] Active session found in '{SESSION_FILE}'. Restoring it in Browserbase..."
             )
-            browser = p.chromium.launch(headless=headless, args=["--start-maximized"])
-            context = browser.new_context(storage_state=SESSION_FILE, no_viewport=True)
-            page = context.new_page()
 
             print("[CommonApp] Validating session on dashboard...")
             page.goto(DASHBOARD_URL, timeout=45000, wait_until="domcontentloaded")
@@ -115,20 +131,17 @@ def get_authenticated_context(p, headless: bool = False):
             )
             context.close()
             browser.close()
+            browser, context, page = start_browser_page(p)
         except Exception as e:
             print(f"[CommonApp] Warning during session restoration: {e}")
 
     # Prompt for manual login if session expired or missing
     print("\n" + "=" * 70)
     print("ACTION REQUIRED: Common App login session expired or missing")
-    print("A visible browser window will open at https://apply.commonapp.org/login.")
-    print("Please log into your account. Once you see your Dashboard,")
+    print("Open the Browserbase session shown above and log into Common App.")
+    print("Once you see your Dashboard,")
     print("return here and press Enter to save your fresh session.")
     print("=" * 70 + "\n")
-
-    browser = p.chromium.launch(headless=False, args=["--start-maximized"])
-    context = browser.new_context(no_viewport=True)
-    page = context.new_page()
 
     try:
         page.goto(LOGIN_URL, timeout=60000, wait_until="domcontentloaded")
@@ -505,9 +518,7 @@ def _execute_fallback_with_playwright(
     p, college_name: str, session=None
 ) -> list[dict]:
     """Helper that runs the browser automation using the provided Playwright instance."""
-    browser = p.chromium.launch(headless=True, args=["--start-maximized"])
-    context = browser.new_context(no_viewport=True)
-    page = context.new_page()
+    browser, context, page = start_browser_page(p)
 
     try:
         scraped_text, source_url = find_and_scrape_college(page, college_name)

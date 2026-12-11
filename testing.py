@@ -3,6 +3,8 @@ import sys
 
 from playwright.sync_api import sync_playwright
 
+from browserbase_utils import start_browser_page
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -19,17 +21,11 @@ def main():
     commonapp_url = "https://apply.commonapp.org/login"
 
     print("=" * 60)
-    print("Launching Chromium in visible mode (headless=False)...")
+    print("Starting a Browserbase cloud browser session...")
     print("=" * 60)
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=False,
-            args=["--start-maximized"],
-        )
-        # Create a browser context with maximized viewport
-        context = browser.new_context(no_viewport=True)
-        page = context.new_page()
+        browser, _, page = start_browser_page(p)
 
         print(f"Navigating to {commonapp_url}...")
         try:
