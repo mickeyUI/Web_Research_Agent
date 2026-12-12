@@ -1,10 +1,12 @@
 import json
+import logging
 import os
 import sys
 import threading
 import time
 from urllib.parse import urljoin, urlsplit
 
+from app_logging import LOGGER_NAMESPACE, safe_url_for_log
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors
@@ -12,7 +14,13 @@ from groq import APIConnectionError, BadRequestError, RateLimitError
 from playwright.sync_api import sync_playwright
 
 from commonapp_fallback import run_commonapp_fallback
-from db import cancel_job, complete_job, fail_job, update_job_progress, update_job_status
+from db import (
+    cancel_job,
+    complete_job,
+    fail_job,
+    update_job_progress,
+    update_job_status,
+)
 from helper_functions import (
     UNIVERSITY_HUBS,
     ResearchSession,
@@ -41,12 +49,16 @@ from helper_functions import (
     save_results,
     short_path,
     target_manager,
+    trace_event,
+    timed_stage,
     targets_unchecked,
     verify_tools,
 )
 from helper_functions import (
     set_target_url as set_helper_target_url,
 )
+
+logger = logging.getLogger(f"{LOGGER_NAMESPACE}.{__name__}")
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -207,15 +219,27 @@ def clickButton(btn_id: int, session=None):
     entry = active_registry[btn_id]
     label = entry.get("label", f"button {btn_id}")
     try:
-        btn = active_page.locator(f"[data-btn-id='{btn_id}']").first
-        if btn.count() == 0 or not btn.is_visible():
-            return f"error: button '{label}' is no longer visible on the page."
-        btn.scroll_into_view_if_needed()
-        btn.click()
-        active_page.wait_for_timeout(700)  # let JS update the DOM
-        print(f"  clicked button [{btn_id}]: '{label}'")
+        with timed_stage(session, "control_interaction"):
+            btn = active_page.locator(f"[data-btn-id='{btn_id}']").first
+            if btn.count() == 0 or not btn.is_visible():
+                return f"error: button '{label}' is no longer visible on the page."
+            btn.scroll_into_view_if_needed()
+            btn.click()
+            active_page.wait_for_timeout(700)  # let JS update the DOM
+        logger.info(
+            "job=%s content control clicked (button_id=%s, label=%r).",
+            session.job_id[:8] if session is not None else "standalone",
+            btn_id,
+            label,
+        )
         return f"Clicked '{label}'. Call scanAndExtract again to read the revealed content."
     except Exception as e:
+        logger.warning(
+            "job=%s content control click failed (button_id=%s, error_type=%s).",
+            session.job_id[:8] if session is not None else "standalone",
+            btn_id,
+            type(e).__name__,
+        )
         return f"error clicking button '{label}': {e}"
 
 
@@ -257,7 +281,8 @@ def runFunction(
         elif function_name == "clickButton":
             return clickButton(btn_id=args["btn_id"], session=session)
         elif function_name == "get_links":
-            return get_links(session=session)
+            with timed_stage(session, "link_discovery"):
+                return get_links(session=session)
         elif function_name == "scanAndExtract":
             return scanAndExtract(session=session)
         elif args:
@@ -265,7 +290,12 @@ def runFunction(
         else:
             return function()
     except Exception as e:
-        print(f"error executing {function_name}: {e}")
+        logger.warning(
+            "job=%s tool execution failed (tool=%s, error_type=%s).",
+            session.job_id[:8] if session is not None else "standalone",
+            function_name,
+            type(e).__name__,
+        )
         return f"error executing {function_name}: {e}"
 
 
@@ -549,14 +579,22 @@ def get_links(session=None):
     )
 
     if DEBUG_LINKS:  # use this output to tune the lists above
-        print(
-            f"[get_links] {total} candidates -> {len(lines)} kept (scored & prioritized), {len(dropped)} dropped, "
-            f"{len(result)} characters sent to the model"
+        logger.debug(
+            "Link discovery: candidates=%d kept=%d dropped=%d result_chars=%d.",
+            total,
+            len(lines),
+            len(dropped),
+            len(result),
         )
         for reason, label, url in dropped[
             :10
         ]:  # first 10 only, to keep the terminal readable
-            print(f"   dropped ({reason}): {label!r} {url}")
+            logger.debug(
+                "Dropped link candidate (reason=%s, label=%r, url=%s).",
+                reason,
+                label,
+                safe_url_for_log(url),
+            )
 
     return (
         result  # one string, so str(function_response) in your loop leaves it unchanged
@@ -827,18 +865,23 @@ def expand_selected_controls(page, selected_ids):
             page.wait_for_timeout(350)
 
         except Exception as e:
-            print(f"Failed to expand control id {cid}: {e}")
-    print(f"hidden content clicked. click count: {clicked_count}")
+            logger.warning(
+                "Hidden control expansion failed (control_id=%s, error_type=%s).",
+                cid,
+                type(e).__name__,
+            )
+    logger.debug("Hidden controls expanded: count=%d.", clicked_count)
     return clicked_count
 
 
 # ---------------------------------------- discovery orchestrator ----
 # Discovers and expands relevant collapsed controls on the given Playwright page.
-def reveal_relevant_hidden_content(active_page, max_rounds=2):
+def reveal_relevant_hidden_content(active_page, max_rounds=2, session=None):
     visited_signatures = set()
 
     for r in range(1, max_rounds + 1):
-        controls = get_expandable_controls(active_page)
+        with timed_stage(session, "control_discovery"):
+            controls = get_expandable_controls(active_page)
         if not controls:
             break
 
@@ -852,7 +895,8 @@ def reveal_relevant_hidden_content(active_page, max_rounds=2):
         if not unvisited:
             break
 
-        selected_ids = ask_llm_for_relevant_controls(unvisited)
+        with timed_stage(session, "control_selection_llm"):
+            selected_ids = ask_llm_for_relevant_controls(unvisited)
         if not selected_ids:
             break
 
@@ -865,11 +909,11 @@ def reveal_relevant_hidden_content(active_page, max_rounds=2):
                 )
                 visited_signatures.add(sig)
 
-        clicked = expand_selected_controls(active_page, selected_ids)
+        with timed_stage(session, "control_interaction"):
+            clicked = expand_selected_controls(active_page, selected_ids)
+            active_page.wait_for_timeout(400)
         if clicked == 0:
             break
-
-        active_page.wait_for_timeout(400)
 
 
 # ==========================================================================================
@@ -912,17 +956,34 @@ def openPage(link_id=None, url=None, page=None, session=None):
         base = current_page.url if current_page else active_start_url
         target_url = urljoin(base or active_start_url, target_url)
 
-    print("went to", target_url)
+    safe_target = safe_url_for_log(target_url)
+    logger.info(
+        "job=%s navigating to page=%s.",
+        session.job_id[:8] if session is not None else "standalone",
+        safe_target,
+    )
     try:
         active_visited.append(target_url)
-        current_page.goto(target_url, timeout=60000, wait_until="domcontentloaded")
-        print("[openPage] Discovering and expanding relevant hidden content...")
+        with timed_stage(session, "browser_navigation"):
+            current_page.goto(
+                target_url, timeout=60000, wait_until="domcontentloaded"
+            )
+        logger.debug("Discovering relevant hidden content (page=%s).", safe_target)
         try:
-            reveal_relevant_hidden_content(current_page, 2)
+            reveal_relevant_hidden_content(current_page, 2, session=session)
         except Exception as e:
-            print(f"Hidden content expansion error in openPage: {e}")
+            logger.warning(
+                "Hidden content discovery failed (page=%s, error_type=%s).",
+                safe_target,
+                type(e).__name__,
+            )
     except Exception as e:
-        print(f"openPage error: {e}")
+        logger.error(
+            "job=%s page navigation failed (page=%s, error_type=%s).",
+            session.job_id[:8] if session is not None else "standalone",
+            safe_target,
+            type(e).__name__,
+        )
         return f"error navigating to '{target_url}': {e}. Try another link from get_links or provide a different URL."
     return f"navigated to link: {target_url}"
 
@@ -973,6 +1034,51 @@ SCAN_JS = r"""
 
 # --------------------------------------------------------- scanAndExtract ----
 # Scans the active session's current page, detects interactive controls, and extracts facts via Gemini.
+def _trace_message_chars(messages) -> int:
+    """Measure prompt size without retaining the conversation content."""
+    total = 0
+    for message in messages:
+        content = (
+            message.get("content")
+            if isinstance(message, dict)
+            else getattr(message, "content", None)
+        )
+        if isinstance(content, str):
+            total += len(content)
+        elif isinstance(content, list):
+            total += sum(
+                len(getattr(part, "text", ""))
+                for part in content
+                if isinstance(getattr(part, "text", None), str)
+            )
+    return total
+
+
+def _trace_argument_summary(arguments) -> dict:
+    """Keep only safe scalar identifiers and lengths from tool arguments."""
+    if not isinstance(arguments, dict):
+        return {
+            "type": type(arguments).__name__,
+            "length": len(arguments) if isinstance(arguments, str) else None,
+        }
+
+    summary = {}
+    safe_values = {"link_id", "btn_id", "field", "status"}
+    for key, value in arguments.items():
+        if key in safe_values and isinstance(value, (str, int, float, bool)):
+            summary[key] = str(value)[:80] if isinstance(value, str) else value
+        elif key.lower() in {"url", "href"} and isinstance(value, str):
+            safe_url = safe_url_for_log(value)
+            parts = urlsplit(safe_url)
+            summary[key] = {"host": parts.netloc[:120], "path": parts.path[:300]}
+        else:
+            summary[key] = {
+                "type": type(value).__name__,
+                "length": len(value) if isinstance(value, str) else None,
+            }
+    return summary
+
+
 def scanAndExtract(session=None):
     active_page = session.page if session is not None else globals().get("page")
     active_notes = session.notes if session is not None else notes
@@ -985,18 +1091,38 @@ def scanAndExtract(session=None):
         session.target_field if session is not None else globals().get("target_field")
     )
 
+    if session is not None:
+        session.page_scan_count += 1
+        scan_number = session.page_scan_count
+    else:
+        scan_number = None
+
+    scan_page = safe_url_for_log(
+        active_page.url if active_page and hasattr(active_page, "url") else None
+    )
+    logger.info(
+        "job=%s extraction scan started (scan=%s, page=%s).",
+        session.job_id[:8] if session is not None else "standalone",
+        scan_number if scan_number is not None else "unknown",
+        scan_page,
+    )
+
     notes_before = len(active_notes)
     try:
-        raw = active_page.evaluate(
-            SCAN_JS,
-            {  # step 3: boilerplate removed in the browser
-                "always": ALWAYS_REMOVE,
-                "headfoot": HEADFOOT_REMOVE,
-                "guarded": GUARDED_REMOVE,
-            },
-        )
+        with timed_stage(session, "page_scan"):
+            raw = active_page.evaluate(
+                SCAN_JS,
+                {  # step 3: boilerplate removed in the browser
+                    "always": ALWAYS_REMOVE,
+                    "headfoot": HEADFOOT_REMOVE,
+                    "guarded": GUARDED_REMOVE,
+                },
+            )
     except Exception as e:
-        print(f"scanAndExtract cleanup failed, using plain body text: {e}")
+        logger.warning(
+            "Page cleanup failed; falling back to body text (error_type=%s).",
+            type(e).__name__,
+        )
         raw = ""
     text = clean_text(raw)  # step 4
     if not text:  # fallback if removal left nothing
@@ -1005,7 +1131,8 @@ def scanAndExtract(session=None):
         {"kept": text[:WEBPAGE_BODYTEXT_MAX], "droped": text[WEBPAGE_BODYTEXT_MAX:]}
     )
     if "CAPTCHA" in text or "verification" in text:
-        time.sleep(60)
+        with timed_stage(session, "challenge_wait"):
+            time.sleep(60)
 
     # ---- Detect interactive tab / accordion buttons on this page ----
     active_btn_reg.clear()
@@ -1056,9 +1183,12 @@ def scanAndExtract(session=None):
                 "\n\nInteractive buttons found on this page (call clickButton to reveal hidden content):\n"
                 + "\n".join(lines)
             )
-            print(f"  detected {len(lines)} interactive content button(s)")
+            logger.debug("Interactive content controls detected: count=%d.", len(lines))
     except Exception as e:
-        print(f"  button detection failed: {e}")
+        logger.warning(
+            "Interactive content control detection failed (error_type=%s).",
+            type(e).__name__,
+        )
     # -----------------------------------------------------------------
 
     count = 0
@@ -1150,48 +1280,134 @@ Page content:
     while True:
         _check_cancelled(session)
         count += 1
-        print(
-            f"----------------------cycle {count} (SUDEVA: {mode_label})--------------------------------\n"
+        logger.debug(
+            "job=%s extraction model iteration started (scan=%s, iteration=%d, mode=%s).",
+            session.job_id[:8] if session is not None else "standalone",
+            scan_number if scan_number is not None else "unknown",
+            count,
+            mode_label,
         )
         if count == 15:
-            print(f"interrupted at iteration limit ({mode_label}) ---------")
+            logger.warning(
+                "job=%s extraction scan stopped at the iteration limit (scan=%s).",
+                session.job_id[:8] if session is not None else "standalone",
+                scan_number if scan_number is not None else "unknown",
+            )
             break
         interaction = None
+        model_event = {}
+        response_steps = []
         for attempt in range(1, 4):  # up to 3 tries
             try:
-                print(f"{mode_label} model computing .... (attempt {attempt}/3)")
-                interaction = genai_client.interactions.create(
-                    model="gemini-3.5-flash-lite",
-                    system_instruction=active_sys_prompt,
-                    input=mode_user_prompt,
-                    previous_interaction_id=previous_id,
-                    tools=_to_gemini_tools(active_tools),
+                logger.debug(
+                    "job=%s extraction request started (scan=%s, iteration=%d, attempt=%d/3).",
+                    session.job_id[:8] if session is not None else "standalone",
+                    scan_number if scan_number is not None else "unknown",
+                    count,
+                    attempt,
                 )
+                input_chars = (
+                    len(mode_user_prompt)
+                    if isinstance(mode_user_prompt, str)
+                    else sum(
+                        len(str(item.get("result", "")))
+                        for item in mode_user_prompt
+                        if isinstance(item, dict)
+                    )
+                )
+                with trace_event(
+                    session,
+                    "model_request",
+                    stage="page_extraction_llm",
+                    provider="google",
+                    model="gemini-3.5-flash-lite",
+                    scan_number=scan_number,
+                    iteration=count,
+                    attempt=attempt,
+                    page_path=(
+                        urlsplit(active_page.url).path[:300]
+                        if active_page and hasattr(active_page, "url")
+                        else None
+                    ),
+                    input_chars=input_chars,
+                    continuation=previous_id is not None,
+                ) as model_event:
+                    with timed_stage(session, "page_extraction_llm"):
+                        interaction = genai_client.interactions.create(
+                            model="gemini-3.5-flash-lite",
+                            system_instruction=active_sys_prompt,
+                            input=mode_user_prompt,
+                            previous_interaction_id=previous_id,
+                            tools=_to_gemini_tools(active_tools),
+                        )
+                    response_steps = list(getattr(interaction, "steps", None) or [])
+                    function_steps = [
+                        step for step in response_steps if step.type == "function_call"
+                    ]
+                    model_event["response_category"] = (
+                        "function_calls" if function_steps else "text_or_empty"
+                    )
+                    model_event["tool_count"] = len(function_steps)
+                    model_event["tool_names"] = [
+                        step.name for step in function_steps
+                    ]
+                    usage_info = getattr(interaction, "usage", None)
+                    for token_field in (
+                        "prompt_tokens",
+                        "completion_tokens",
+                        "input_tokens",
+                        "output_tokens",
+                        "total_tokens",
+                    ):
+                        token_value = getattr(usage_info, token_field, None)
+                        if isinstance(token_value, (int, float)):
+                            model_event[token_field] = token_value
                 break  # success, stop retrying
             except errors.ClientError as e:
                 if e.code == 429:
-                    print(f"Rate limit hit: {e}")
                     if attempt < 3:
-                        print("Retrying in 30 seconds...")
-                        time.sleep(30)
+                        logger.warning(
+                            "Extraction request rate-limited (attempt=%d/3); retrying after 30 seconds.",
+                            attempt,
+                        )
+                        with timed_stage(session, "retry_wait"):
+                            time.sleep(30)
                     else:
-                        print("Rate limit: all 3 attempts failed, safely exiting.")
+                        logger.error(
+                            "Extraction request exhausted retries after rate limits."
+                        )
                 elif e.code == 400:
-                    print(f"tool call glitch, retrying: {e}")
-                    time.sleep(3)
+                    logger.warning(
+                        "Extraction request rejected as invalid (code=%s); retrying.",
+                        e.code,
+                    )
+                    with timed_stage(session, "retry_wait"):
+                        time.sleep(3)
                     continue  # try the same request again
             except errors.ServerError as e:
-                print(f"Google servers are having issues [{e.code}]: {e}")
                 if attempt < 3:
-                    print("Retrying connection in 10 seconds...")
-                    time.sleep(10)
+                    logger.warning(
+                        "Extraction provider returned a server error (code=%s, attempt=%d/3); retrying after 10 seconds.",
+                        e.code,
+                        attempt,
+                    )
+                    with timed_stage(session, "retry_wait"):
+                        time.sleep(10)
                 else:
-                    print("Connection error: all 3 attempts failed, safely exiting.")
+                    logger.error(
+                        "Extraction provider retries exhausted (error_code=%s).",
+                        e.code,
+                    )
                     break
             except Exception as e:
-                print(f"Unexpected {mode_label} error: {e}")
+                logger.warning(
+                    "Extraction request failed (error_type=%s, attempt=%d/3).",
+                    type(e).__name__,
+                    attempt,
+                )
                 if attempt < 2:
-                    time.sleep(5)
+                    with timed_stage(session, "retry_wait"):
+                        time.sleep(5)
                 break
         if interaction is None:
             break
@@ -1199,21 +1415,45 @@ Page content:
         # print(f"token used: {usage}")
         function_results = []
         text_response = None
-        for steps in interaction.steps:  # type: ignore
+        for steps in response_steps:  # type: ignore
             if steps.type == "thought":
-                print(f"thought process: \n {steps.summary}")
+                continue
             elif steps.type == "function_call":
-                result = runFunction(
+                call_id = getattr(steps, "id", None)
+                logger.debug(
+                    "job=%s extraction tool requested (tool=%s, scan=%s, iteration=%d).",
+                    session.job_id[:8] if session is not None else "standalone",
                     steps.name,
-                    steps.arguments,
-                    session=session,
-                    page_text=text[:WEBPAGE_BODYTEXT_MAX],
+                    scan_number if scan_number is not None else "unknown",
+                    count,
                 )
+                with trace_event(
+                    session,
+                    "tool_call",
+                    provider="google",
+                    model="gemini-3.5-flash-lite",
+                    parent_sequence=model_event.get("sequence"),
+                    tool_name=steps.name,
+                    tool_call_id=call_id,
+                    scan_number=scan_number,
+                    iteration=count,
+                    argument_summary=_trace_argument_summary(steps.arguments),
+                ) as tool_event:
+                    result = runFunction(
+                        steps.name,
+                        steps.arguments,
+                        session=session,
+                        page_text=text[:WEBPAGE_BODYTEXT_MAX],
+                    )
+                    result_text = str(result)
+                    tool_event["result_length"] = len(result_text)
+                    if result_text.lower().startswith("error"):
+                        tool_event["outcome"] = "error"
                 function_results.append(
                     {
                         "type": "function_result",
                         "name": steps.name,
-                        "call_id": steps.id,
+                        "call_id": call_id,
                         "result": str(result),
                     }
                 )
@@ -1224,11 +1464,9 @@ Page content:
                     if getattr(c, "type", "") == "text" or hasattr(c, "text")
                 )
         if not function_results:
-            if text_response:
-                print(f"{mode_label} response: \n{text_response}")
             break
         mode_user_prompt = function_results
-        previous_id = interaction.id
+        previous_id = getattr(interaction, "id", None)
 
     new_notes = active_notes[notes_before:]
     if new_notes:
@@ -1265,9 +1503,17 @@ Page content:
         guidance = "Next Action: Call get_links and pick links that lead to the remaining missing fields above."
 
     url_path = (
-        short_path(active_page.url)
+        safe_url_for_log(active_page.url)
         if active_page and hasattr(active_page, "url")
-        else "page"
+        else "[unknown]"
+    )
+    logger.info(
+        "job=%s extraction scan finished (scan=%s, page=%s, new_fields=%d, remaining_fields=%d).",
+        session.job_id[:8] if session is not None else "standalone",
+        scan_number if scan_number is not None else "unknown",
+        url_path,
+        len(new_notes),
+        len(missing_in_hub) if active_hub else len(all_missing),
     )
     return f"[Extraction Summary on {url_path}]\n{yield_msg}\n\n{hub_status}\n\n{guidance}{btn_summary}"
 
@@ -1432,7 +1678,10 @@ def classify_entity_type(page, url: str) -> str:
             return "scholarship"
         return "university"
     except Exception as e:
-        print(f"[Entity Classifier] Fallback to 'university' due to error: {e}")
+        logger.warning(
+            "Entity classification failed; defaulting to university (error_type=%s).",
+            type(e).__name__,
+        )
         return "university"
 
 
@@ -1501,27 +1750,41 @@ def start_researching(
                         "total_fields": total_fields,
                     },
                 )
-            p = sync_playwright().start()
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
+            with timed_stage(session, "browser_startup"):
+                p = sync_playwright().start()
+                browser = p.chromium.launch(headless=True)
+                page = browser.new_page()
             session.page = page
 
             # Auto-classify entity_type ('university' vs 'scholarship') on landing page if needed
             if session.entity_type == "auto":
                 try:
-                    page.goto(
-                        session.start_url, timeout=60000, wait_until="domcontentloaded"
-                    )
-                    detected_type = classify_entity_type(page, session.start_url)
+                    with timed_stage(session, "browser_navigation"):
+                        page.goto(
+                            session.start_url,
+                            timeout=60000,
+                            wait_until="domcontentloaded",
+                        )
+                    with timed_stage(session, "entity_classification_llm"):
+                        detected_type = classify_entity_type(
+                            page, session.start_url
+                        )
                 except Exception as e:
-                    print(
-                        f"[Entity Classifier] Landing load failed, defaulting to 'university': {e}"
+                    logger.warning(
+                        "job=%s landing-page classification failed; defaulting to university (error_type=%s).",
+                        session.job_id[:8],
+                        type(e).__name__,
                     )
                     detected_type = "university"
                 session.set_entity_type(detected_type)
                 total_fields = len(session.target_manager)
-            print(
-                f"[Session:{session.job_id[:8]}] Mode={session.mode} | Entity={session.entity_type} | Targets={total_fields}"
+            logger.info(
+                "job=%s research started (mode=%s, entity=%s, targets=%d, start_url=%s).",
+                session.job_id[:8],
+                session.mode,
+                session.entity_type,
+                total_fields,
+                safe_url_for_log(session.start_url),
             )
 
             # =====================================================================
@@ -1539,11 +1802,10 @@ def start_researching(
                             "total_fields": total_fields,
                         },
                     )
-                print("\n" + "=" * 65)
-                print(
-                    "[CommonApp Pre-flight] Running Common App catalog search FIRST..."
+                logger.info(
+                    "job=%s running Common App pre-flight enrichment.",
+                    session.job_id[:8],
                 )
-                print("=" * 65 + "\n")
 
                 if not college_name:
                     for note in session.notes:
@@ -1564,32 +1826,42 @@ def start_researching(
                         college_name, playwright_instance=p, session=session
                     )
                 except Exception as e:
-                    print(
-                        f"[CommonApp Pre-flight] Error during initial Common App check: {e}"
+                    logger.warning(
+                        "job=%s Common App pre-flight failed (error_type=%s).",
+                        session.job_id[:8],
+                        type(e).__name__,
                     )
 
                 # Refresh next target after Common App pre-flight
                 nxt = next_target_field(session=session)
                 if nxt:
                     session.target_field = nxt
-                    print(
-                        f"[CommonApp Pre-flight] Remaining navigation target: '{session.target_field['target']}'"
+                    logger.info(
+                        "job=%s continuing primary crawl; next target=%s.",
+                        session.job_id[:8],
+                        session.target_field["target"],
                     )
                 else:
-                    print(
-                        "[CommonApp Pre-flight] All targets satisfied from Common App pre-flight!"
+                    logger.info(
+                        "job=%s Common App pre-flight satisfied all research targets.",
+                        session.job_id[:8],
                     )
             else:
-                print(
-                    f"[CommonApp Pre-flight] Skipped (mode={session.mode}, entity_type={session.entity_type})."
+                logger.debug(
+                    "job=%s Common App pre-flight skipped (mode=%s, entity=%s).",
+                    session.job_id[:8],
+                    session.mode,
+                    session.entity_type,
                 )
 
             # =====================================================================
             # Phase 2: Autonomous Hub Missions Navigation
             # =====================================================================
             active_hubs = session.get_active_hubs()
-            print(
-                f"\n[Hub Navigator] Beginning structured Hub-based crawl across {len(active_hubs)} mission(s)."
+            logger.info(
+                "job=%s starting crawl across %d research hub(s).",
+                session.job_id[:8],
+                len(active_hubs),
             )
 
             model_result = None
@@ -1599,25 +1871,31 @@ def start_researching(
                 _check_cancelled(session)
                 session.current_hub = hub
                 if targets_unchecked(session=session) == 0:
-                    print(
-                        "[Hub Navigator] All targets satisfied across all hubs. Research complete."
+                    logger.info(
+                        "job=%s all research targets are satisfied.",
+                        session.job_id[:8],
                     )
                     break
 
                 missing_in_hub = get_hub_missing_fields(hub, session=session)
                 if not missing_in_hub:
-                    print(
-                        f"\n[Hub {hub_idx}/3: {hub['title']}] All fields in this hub already found. Skipping."
+                    logger.debug(
+                        "job=%s skipping completed hub=%s (%d/%d).",
+                        session.job_id[:8],
+                        hub["title"],
+                        hub_idx,
+                        len(active_hubs),
                     )
                     continue
 
-                print("\n" + "=" * 65)
-                print(f"[Hub {hub_idx}/3: {hub['title']}] Starting Mission")
-                print(f"Objective: {hub['discription']}")
-                print(
-                    f"Targeting {len(missing_in_hub)} missing field(s): {', '.join(missing_in_hub)}"
+                logger.info(
+                    "job=%s starting hub=%s (%d/%d, missing_fields=%d).",
+                    session.job_id[:8],
+                    hub["title"],
+                    hub_idx,
+                    len(active_hubs),
+                    len(missing_in_hub),
                 )
-                print("=" * 65 + "\n")
 
                 if job_id:
                     update_job_progress(
@@ -1633,9 +1911,12 @@ def start_researching(
                     )
 
                 # Reset to university homepage once per Hub mission
-                page.goto(
-                    session.start_url, timeout=60000, wait_until="domcontentloaded"
-                )
+                with timed_stage(session, "browser_navigation"):
+                    page.goto(
+                        session.start_url,
+                        timeout=60000,
+                        wait_until="domcontentloaded",
+                    )
                 message: list = [
                     {"role": "system", "content": NAV_SYSTEM_PROMPT},
                     {
@@ -1654,44 +1935,108 @@ def start_researching(
                     _check_cancelled(session)
                     # Early exit if all target fields in this hub have been extracted
                     if is_hub_completed(hub, session=session):
-                        print(
-                            f"\n[Hub {hub_idx}/3] All target fields in '{hub['title']}' found! Concluding hub mission early.\n"
+                        logger.info(
+                            "job=%s hub completed early (hub=%s, index=%d/%d).",
+                            session.job_id[:8],
+                            hub["title"],
+                            hub_idx,
+                            len(active_hubs),
                         )
                         break
 
                     hub_cycle += 1
-                    print(
-                        f"---------------------- Hub {hub_idx}/3 ({hub['hub_id']}) - Cycle {hub_cycle}/{max_cycles} ----------------------\n"
+                    logger.debug(
+                        "job=%s navigator cycle started (hub=%s, cycle=%d/%d).",
+                        session.job_id[:8],
+                        hub["hub_id"],
+                        hub_cycle,
+                        max_cycles,
                     )
 
                     chat_completion = None
+                    model_event = {}
                     for attempt in range(1, 4):
                         try:
                             # Prune older get_links from conversation history before calling model
                             message = prune_older_get_links(message, session=session)
-                            print(
-                                f"nav model computing .... (attempt {attempt}/3, key #{groq_manager.current_idx})"
+                            logger.debug(
+                                "job=%s navigator request started (hub=%s, cycle=%d, attempt=%d/3).",
+                                session.job_id[:8],
+                                hub["hub_id"],
+                                hub_cycle,
+                                attempt,
                             )
-                            chat_completion = active_client.chat.completions.create(
-                                messages=message,
+                            with trace_event(
+                                session,
+                                "model_request",
+                                stage="navigator_llm",
+                                provider="groq",
                                 model="openai/gpt-oss-120b",
-                                tools=nav_tools,
-                            )
+                                hub_id=hub.get("hub_id"),
+                                hub_title=hub.get("title"),
+                                cycle=hub_cycle,
+                                attempt=attempt,
+                                page_path=urlsplit(page.url).path[:300],
+                                message_count=len(message),
+                                input_chars=_trace_message_chars(message),
+                            ) as model_event:
+                                with timed_stage(session, "navigator_llm"):
+                                    chat_completion = active_client.chat.completions.create(
+                                        messages=message,
+                                        model="openai/gpt-oss-120b",
+                                        tools=nav_tools,
+                                    )
+                                response_message = (
+                                    chat_completion.choices[0].message
+                                )
+                                response_tools = (
+                                    getattr(response_message, "tool_calls", None)
+                                    or []
+                                )
+                                model_event["response_category"] = (
+                                    "tool_calls" if response_tools else "text_or_empty"
+                                )
+                                model_event["tool_count"] = len(response_tools)
+                                model_event["tool_names"] = [
+                                    call.function.name for call in response_tools
+                                ]
+                                model_event["tool_call_ids"] = [
+                                    call.id for call in response_tools
+                                ]
+                                usage_info = getattr(chat_completion, "usage", None)
+                                for token_field in (
+                                    "prompt_tokens",
+                                    "completion_tokens",
+                                    "total_tokens",
+                                ):
+                                    token_value = getattr(usage_info, token_field, None)
+                                    if isinstance(token_value, (int, float)):
+                                        model_event[token_field] = token_value
                             break
                         except RateLimitError as e:
-                            print(
-                                f"[Groq RateLimitError on key #{groq_manager.current_idx}] {e}"
+                            logger.warning(
+                                "job=%s navigator request rate-limited (hub=%s, cycle=%d, attempt=%d/3); rotating key and retrying.",
+                                session.job_id[:8],
+                                hub["hub_id"],
+                                hub_cycle,
+                                attempt,
                             )
                             active_client = groq_manager.rotate_to_next_key()
-                            print(
-                                f"[Groq Key Manager] Rotated to key #{groq_manager.current_idx}. Retrying immediately..."
-                            )
-                            time.sleep(1)
+                            with timed_stage(session, "retry_wait"):
+                                time.sleep(1)
                             continue
                         except APIConnectionError as e:
-                            print(f"Connection error: {e}")
+                            logger.warning(
+                                "job=%s navigator connection failed (hub=%s, cycle=%d, attempt=%d/3, error_type=%s).",
+                                session.job_id[:8],
+                                hub["hub_id"],
+                                hub_cycle,
+                                attempt,
+                                type(e).__name__,
+                            )
                             if attempt < 3:
-                                time.sleep(10)
+                                with timed_stage(session, "retry_wait"):
+                                    time.sleep(10)
                             else:
                                 break
                         except BadRequestError as e:
@@ -1704,10 +2049,22 @@ def start_researching(
                                         "content": "openPage accepts link_id as an integer from get_links or a full URL string (e.g. 'https://...'). get_links and scanAndExtract take NO arguments.",
                                     }
                                 )
-                                print(f"tool call glitch, retrying: {e}")
-                                time.sleep(2)
+                                logger.warning(
+                                    "job=%s navigator tool request was invalid (hub=%s, cycle=%d); retrying with corrected guidance.",
+                                    session.job_id[:8],
+                                    hub["hub_id"],
+                                    hub_cycle,
+                                )
+                                with timed_stage(session, "retry_wait"):
+                                    time.sleep(2)
                                 continue
-                            print(f"bad request (not retryable): {e}")
+                            logger.error(
+                                "job=%s navigator request rejected (hub=%s, cycle=%d, error_code=%s).",
+                                session.job_id[:8],
+                                hub["hub_id"],
+                                hub_cycle,
+                                error_code(e),
+                            )
                             break
                         except Exception as e:
                             if (
@@ -1715,17 +2072,24 @@ def start_researching(
                                 or "rate_limit" in str(e).lower()
                                 or "tpm" in str(e).lower()
                             ):
-                                print(
-                                    f"[Groq Quota/Rate Limit on key #{groq_manager.current_idx}] {e}"
+                                logger.warning(
+                                    "job=%s navigator quota limit detected (hub=%s, cycle=%d, attempt=%d/3); rotating key.",
+                                    session.job_id[:8],
+                                    hub["hub_id"],
+                                    hub_cycle,
+                                    attempt,
                                 )
                                 active_client = groq_manager.rotate_to_next_key()
-                                print(
-                                    f"[Groq Key Manager] Rotated to key #{groq_manager.current_idx}. Retrying attempt {attempt}..."
-                                )
-                                time.sleep(1)
+                                with timed_stage(session, "retry_wait"):
+                                    time.sleep(1)
                                 continue
                             if "413" in str(e):
-                                print(f"Request too large, retrying: {e}")
+                                logger.warning(
+                                    "job=%s navigator request exceeded provider size limits (hub=%s, cycle=%d); pruning history.",
+                                    session.job_id[:8],
+                                    hub["hub_id"],
+                                    hub_cycle,
+                                )
                                 system_msgs = [
                                     m
                                     for m in message
@@ -1751,12 +2115,22 @@ def start_researching(
                                     }
                                 )
                                 continue
-                            print(f"unexpected model error: {e}")
+                            logger.error(
+                                "job=%s navigator request failed (hub=%s, cycle=%d, error_type=%s).",
+                                session.job_id[:8],
+                                hub["hub_id"],
+                                hub_cycle,
+                                type(e).__name__,
+                            )
                             break
 
                     if chat_completion is None:
-                        print(
-                            f"[Hub {hub_idx}/3] Model completion returned None. Ending current hub."
+                        logger.warning(
+                            "job=%s ending hub after no successful navigator response (hub=%s, index=%d/%d).",
+                            session.job_id[:8],
+                            hub["hub_id"],
+                            hub_idx,
+                            len(active_hubs),
                         )
                         break
 
@@ -1768,7 +2142,13 @@ def start_researching(
                             nav_reasoning += str(reasoning)
                     except Exception:
                         pass
-                    print(f"done, prompt_tokens used: {usage}")
+                    logger.debug(
+                        "job=%s navigator response received (hub=%s, cycle=%d, prompt_tokens=%s).",
+                        session.job_id[:8],
+                        hub["hub_id"],
+                        hub_cycle,
+                        usage,
+                    )
 
                     response = chat_completion.choices[0].message
                     message.append(response)
@@ -1782,10 +2162,33 @@ def start_researching(
                             session.tool_names[tool_call.id] = function_name
                             args_raw = tool_call.function.arguments
                             arguments = json.loads(args_raw) if args_raw else ""
-                            print(f"{function_name}({arguments}) called")
-                            function_response = runFunction(
-                                function_name, arguments, session=session
+                            logger.debug(
+                                "job=%s navigator tool requested (hub=%s, cycle=%d, tool=%s, arguments=%s).",
+                                session.job_id[:8],
+                                hub["hub_id"],
+                                hub_cycle,
+                                function_name,
+                                _trace_argument_summary(arguments),
                             )
+                            with trace_event(
+                                session,
+                                "tool_call",
+                                provider="groq",
+                                model="openai/gpt-oss-120b",
+                                parent_sequence=model_event.get("sequence"),
+                                tool_name=function_name,
+                                tool_call_id=tool_call.id,
+                                hub_id=hub.get("hub_id"),
+                                cycle=hub_cycle,
+                                argument_summary=_trace_argument_summary(arguments),
+                            ) as tool_event:
+                                function_response = runFunction(
+                                    function_name, arguments, session=session
+                                )
+                                response_text = str(function_response)
+                                tool_event["result_length"] = len(response_text)
+                                if response_text.lower().startswith("error"):
+                                    tool_event["outcome"] = "error"
                             if function_name == "get_links":
                                 session.link_list_info[tool_call.id] = {
                                     "path": short_path(page.url),
@@ -1802,19 +2205,29 @@ def start_researching(
                             )
                             nav_reasoning += f". function response: {function_response}"
                         if finish_requested:
-                            print(
-                                f"[Hub {hub_idx}/3] Navigator concluded current mission via save_results. Advancing to next hub."
+                            logger.info(
+                                "job=%s hub research completed by navigator (hub=%s, index=%d/%d).",
+                                session.job_id[:8],
+                                hub["hub_id"],
+                                hub_idx,
+                                len(active_hubs),
                             )
                             finish_requested = False
                             break
                     else:
-                        print(
-                            f"Navigator text response (no tool call): \n{response.content}"
-                        )
                         no_tool_retries += 1
+                        logger.debug(
+                            "job=%s navigator response contained no tool calls (hub=%s, cycle=%d, consecutive=%d/3).",
+                            session.job_id[:8],
+                            hub["hub_id"],
+                            hub_cycle,
+                            no_tool_retries,
+                        )
                         if no_tool_retries >= 3:
-                            print(
-                                f"[Hub {hub_idx}/3] Navigator responded without tool calls 3 times. Advancing to next hub."
+                            logger.warning(
+                                "job=%s advancing after three consecutive navigator responses without tool calls (hub=%s).",
+                                session.job_id[:8],
+                                hub["hub_id"],
                             )
                             break
                         message.append(
@@ -1834,14 +2247,11 @@ def start_researching(
                 and session.entity_type == "university"
                 and session.mode == "extract"
             ):
-                print(f"\n{'=' * 65}")
-                print(
-                    f"[Fallback] Primary site crawl completed, but {len(missing_fields)} field(s) are still missing:"
+                logger.info(
+                    "job=%s primary crawl finished with %d missing field(s); starting Common App fallback.",
+                    session.job_id[:8],
+                    len(missing_fields),
                 )
-                for mf in missing_fields:
-                    print(f"  - {mf['target']}")
-                print("Triggering Common App Fallback Engine...")
-                print(f"{'=' * 65}\n")
 
                 # Determine college name for search
                 college_name = None
@@ -1872,13 +2282,15 @@ def start_researching(
                         college_name, playwright_instance=p, session=session
                     )
                 except Exception as e:
-                    print(f"[Fallback] Common App fallback encountered error: {e}")
+                    logger.error(
+                        "job=%s Common App fallback failed (error_type=%s).",
+                        session.job_id[:8],
+                        type(e).__name__,
+                    )
             end = time.perf_counter()
             duration_seconds = round(end - start, 3)
+            duration_minutes = int(duration_seconds/60)
             total_excution_duration = f"total excution duration: {duration_seconds:.3f} or {int(duration_seconds / 60)} minutes"
-            print(
-                f"\n +++++++++++ time:{total_excution_duration}s, total token: {total_token_used} ++++++++++++++++++++"
-            )
             nav_walkthrough_record(
                 message,
                 session.page_history,
@@ -1890,14 +2302,9 @@ def start_researching(
             )
             # Assemble result from this session's notes or verifications into SQLite.
             if session.mode == "verify":
-                print("Assembling verification result.")
                 final_result = session.save_verification_results()
             else:
-                print("Assembling result from saved notes.")
                 final_result = session.save_results()
-            print(
-                f"Final extracted data:\n{json.dumps(final_result, indent=2, ensure_ascii=False)}"
-            )
             _check_cancelled(session)
             complete_job(
                 session.job_id,
@@ -1909,24 +2316,44 @@ def start_researching(
                 },
                 execution_duration_seconds=duration_seconds,
                 total_tokens=total_token_used,
+                stage_timings=session.stage_timings,
+                trace_events=session.trace_events,
+            )
+            logger.info(
+                "job=%s research completed (duration_seconds=%.3f[%d], fields_found=%d/%d, tokens=%d).",
+                session.job_id[:8],
+                duration_seconds,
+                duration_minutes,
+                _fields_found_count(),
+                total_fields,
+                total_token_used,
             )
             return final_result
     except JobCancelledError:
-        print(f"[Session:{session.job_id[:8]}] Job cancelled cleanly.")
+        logger.info("job=%s research cancelled.", session.job_id[:8])
         if job_id:
             cancel_job(
                 job_id,
                 execution_duration_seconds=round(time.perf_counter() - start, 3),
                 total_tokens=total_token_used,
+                stage_timings=session.stage_timings,
+                trace_events=session.trace_events,
             )
         return None
     except Exception as e:
+        logger.error(
+            "job=%s research failed (error_type=%s).",
+            session.job_id[:8],
+            type(e).__name__,
+        )
         if job_id:
             fail_job(
                 job_id,
                 f"{type(e).__name__}: {e}",
                 execution_duration_seconds=round(time.perf_counter() - start, 3),
                 total_tokens=total_token_used,
+                stage_timings=session.stage_timings,
+                trace_events=session.trace_events,
             )
         raise
     finally:

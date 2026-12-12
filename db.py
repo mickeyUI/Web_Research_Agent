@@ -14,6 +14,33 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _insert_job_events(
+    conn: sqlite3.Connection, job_id: str, events: list[dict] | None
+) -> None:
+    """Insert a job's in-memory trace events in their recorded sequence."""
+    if not events:
+        return
+
+    conn.executemany(
+        """
+        INSERT INTO research_job_events (
+            job_id, event_index, event_type, recorded_at, event_json
+        )
+        VALUES (?, ?, ?, ?, ?);
+        """,
+        [
+            (
+                job_id,
+                event["sequence"],
+                event["event_type"],
+                event["recorded_at"],
+                json.dumps(event, ensure_ascii=False, sort_keys=True),
+            )
+            for event in events
+        ],
+    )
+
+
 # Opens a SQLite connection configured with WAL mode and a busy timeout for concurrent access.
 def _get_connection(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=10.0, check_same_thread=False)
@@ -23,7 +50,7 @@ def _get_connection(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
     return conn
 
 
-# Initializes the research_jobs table in SQLite and migrates missing mode/entity_type/metrics columns.
+# Initializes the research_jobs table and migrates missing columns.
 def init_db(db_path: Path | str = DB_PATH) -> None:
     with _DB_LOCK:
         with closing(_get_connection(db_path)) as conn, conn:
@@ -41,9 +68,28 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
                     error TEXT,
                     execution_duration_seconds REAL,
                     total_tokens INTEGER,
+                    stage_timings_json TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS research_job_events (
+                    job_id TEXT NOT NULL,
+                    event_index INTEGER NOT NULL,
+                    event_type TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL,
+                    event_json TEXT NOT NULL,
+                    PRIMARY KEY (job_id, event_index)
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_research_job_events_job
+                ON research_job_events(job_id, event_index);
                 """
             )
             existing_cols = {
@@ -65,6 +111,10 @@ def init_db(db_path: Path | str = DB_PATH) -> None:
             if "total_tokens" not in existing_cols:
                 conn.execute(
                     "ALTER TABLE research_jobs ADD COLUMN total_tokens INTEGER;"
+                )
+            if "stage_timings_json" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE research_jobs ADD COLUMN stage_timings_json TEXT;"
                 )
             conn.commit()
 
@@ -164,7 +214,7 @@ def update_job_progress(
             conn.commit()
 
 
-# Marks a research job as completed and stores the serialized result, duration, and token usage in SQLite (unless cancelled).
+# Marks a job completed and stores its result, usage, duration, and stage timings.
 def complete_job(
     job_id: str,
     result: dict,
@@ -172,8 +222,15 @@ def complete_job(
     execution_duration_seconds: float | None = None,
     total_tokens: int | None = None,
     db_path: Path | str = DB_PATH,
+    stage_timings: dict | None = None,
+    trace_events: list[dict] | None = None,
 ) -> None:
     now = _utc_now()
+    timings_json = (
+        json.dumps(stage_timings, sort_keys=True)
+        if stage_timings is not None
+        else None
+    )
     with _DB_LOCK:
         with closing(_get_connection(db_path)) as conn, conn:
             if progress is not None:
@@ -186,6 +243,7 @@ def complete_job(
                         error = NULL,
                         execution_duration_seconds = COALESCE(?, execution_duration_seconds),
                         total_tokens = COALESCE(?, total_tokens),
+                        stage_timings_json = COALESCE(?, stage_timings_json),
                         updated_at = ?
                     WHERE job_id = ? AND status != 'cancelled';
                     """,
@@ -194,6 +252,7 @@ def complete_job(
                         json.dumps(result, ensure_ascii=False),
                         execution_duration_seconds,
                         total_tokens,
+                        timings_json,
                         now,
                         job_id,
                     ),
@@ -207,6 +266,7 @@ def complete_job(
                         error = NULL,
                         execution_duration_seconds = COALESCE(?, execution_duration_seconds),
                         total_tokens = COALESCE(?, total_tokens),
+                        stage_timings_json = COALESCE(?, stage_timings_json),
                         updated_at = ?
                     WHERE job_id = ? AND status != 'cancelled';
                     """,
@@ -214,10 +274,12 @@ def complete_job(
                         json.dumps(result, ensure_ascii=False),
                         execution_duration_seconds,
                         total_tokens,
+                        timings_json,
                         now,
                         job_id,
                     ),
                 )
+            _insert_job_events(conn, job_id, trace_events)
             conn.commit()
 
 
@@ -276,15 +338,22 @@ def save_job_result(
             conn.commit()
 
 
-# Marks a research job as failed and records the error, duration, and token usage in SQLite (unless cancelled).
+# Marks a job failed and stores its error, usage, duration, and stage timings.
 def fail_job(
     job_id: str,
     error: str,
     execution_duration_seconds: float | None = None,
     total_tokens: int | None = None,
     db_path: Path | str = DB_PATH,
+    stage_timings: dict | None = None,
+    trace_events: list[dict] | None = None,
 ) -> None:
     now = _utc_now()
+    timings_json = (
+        json.dumps(stage_timings, sort_keys=True)
+        if stage_timings is not None
+        else None
+    )
     with _DB_LOCK:
         with closing(_get_connection(db_path)) as conn, conn:
             conn.execute(
@@ -294,23 +363,39 @@ def fail_job(
                     error = ?,
                     execution_duration_seconds = COALESCE(?, execution_duration_seconds),
                     total_tokens = COALESCE(?, total_tokens),
+                    stage_timings_json = COALESCE(?, stage_timings_json),
                     updated_at = ?
                 WHERE job_id = ? AND status != 'cancelled';
                 """,
-                (error, execution_duration_seconds, total_tokens, now, job_id),
+                (
+                    error,
+                    execution_duration_seconds,
+                    total_tokens,
+                    timings_json,
+                    now,
+                    job_id,
+                ),
             )
+            _insert_job_events(conn, job_id, trace_events)
             conn.commit()
 
 
-# Marks a queued or running job as cancelled in SQLite without overwriting completed or failed jobs.
+# Marks a job cancelled and stores available duration and stage timings.
 def cancel_job(
     job_id: str,
     error: str = "Cancelled by user.",
     execution_duration_seconds: float | None = None,
     total_tokens: int | None = None,
     db_path: Path | str = DB_PATH,
+    stage_timings: dict | None = None,
+    trace_events: list[dict] | None = None,
 ) -> dict | None:
     now = _utc_now()
+    timings_json = (
+        json.dumps(stage_timings, sort_keys=True)
+        if stage_timings is not None
+        else None
+    )
     with _DB_LOCK:
         with closing(_get_connection(db_path)) as conn, conn:
             conn.execute(
@@ -320,16 +405,25 @@ def cancel_job(
                     error = ?,
                     execution_duration_seconds = COALESCE(?, execution_duration_seconds),
                     total_tokens = COALESCE(?, total_tokens),
+                    stage_timings_json = COALESCE(?, stage_timings_json),
                     updated_at = ?
                 WHERE job_id = ? AND status IN ('queued', 'running', 'cancelled');
                 """,
-                (error, execution_duration_seconds, total_tokens, now, job_id),
+                (
+                    error,
+                    execution_duration_seconds,
+                    total_tokens,
+                    timings_json,
+                    now,
+                    job_id,
+                ),
             )
+            _insert_job_events(conn, job_id, trace_events)
             conn.commit()
     return get_job(job_id, db_path=db_path)
 
 
-# Converts a SQLite row from research_jobs into a clean JSON-serializable dictionary (omits internal metrics).
+# Converts a SQLite row from research_jobs into a JSON-serializable job payload.
 def _row_to_dict(row: sqlite3.Row) -> dict:
     keys = row.keys()
     return {
@@ -342,6 +436,11 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
         "progress": json.loads(row["progress_json"]) if row["progress_json"] else None,
         "result": json.loads(row["result_json"]) if row["result_json"] else None,
         "error": row["error"],
+        "stage_timings": (
+            json.loads(row["stage_timings_json"])
+            if "stage_timings_json" in keys and row["stage_timings_json"]
+            else None
+        ),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -354,6 +453,23 @@ def get_job(job_id: str, db_path: Path | str = DB_PATH) -> dict | None:
             "SELECT * FROM research_jobs WHERE job_id = ?;", (job_id,)
         ).fetchone()
     return _row_to_dict(row) if row else None
+
+
+# Fetches structured trace events for a single research job in execution order.
+def get_job_events(
+    job_id: str, db_path: Path | str = DB_PATH
+) -> list[dict]:
+    with closing(_get_connection(db_path)) as conn:
+        rows = conn.execute(
+            """
+            SELECT event_json
+            FROM research_job_events
+            WHERE job_id = ?
+            ORDER BY event_index;
+            """,
+            (job_id,),
+        ).fetchall()
+    return [json.loads(row["event_json"]) for row in rows]
 
 
 # Fetches the most recently updated completed research job, or None if none exist.

@@ -1,20 +1,75 @@
 import copy
 import json
+import logging
 import os
 import re
 import threading
+import time
 import uuid
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Generator
 from urllib.parse import urlsplit, urlunsplit
 
+from app_logging import LOGGER_NAMESPACE, safe_url_for_log
 from dotenv import load_dotenv
 from google import genai
 from groq import Groq
+
+logger = logging.getLogger(f"{LOGGER_NAMESPACE}.{__name__}")
 
 load_dotenv()
 
 START_URL = "https://www.gatech.edu/"
 FILE_WRITE_LOCK = threading.Lock()
+
+
+@contextmanager
+def timed_stage(
+    session: "ResearchSession | None", stage: str
+) -> Generator[None, None, None]:
+    """Record elapsed time for a named stage on the active research session."""
+    if session is None:
+        yield
+        return
+
+    started_at = time.perf_counter()
+    try:
+        yield
+    finally:
+        session.record_stage_timing(stage, time.perf_counter() - started_at)
+
+
+@contextmanager
+def trace_event(
+    session: "ResearchSession | None",
+    event_type: str,
+    **details,
+) -> Generator[dict, None, None]:
+    """Capture a bounded event with elapsed time and error outcome metadata."""
+    event = {
+        "event_type": event_type,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        **details,
+    }
+    started_at = time.perf_counter()
+    try:
+        yield event
+    except Exception as exc:
+        event["outcome"] = "error"
+        event["error_type"] = type(exc).__name__
+        error_code = getattr(exc, "code", None)
+        if error_code is None:
+            error_code = getattr(exc, "status_code", None)
+        if isinstance(error_code, (str, int, float)):
+            event["error_code"] = error_code
+        raise
+    else:
+        event.setdefault("outcome", "success")
+    finally:
+        event["duration_seconds"] = time.perf_counter() - started_at
+        if session is not None:
+            session.record_trace_event(event)
 
 
 class GroqKeyManager:
@@ -44,11 +99,9 @@ class GroqKeyManager:
                 self.keys.append(v.strip())
         self.current_idx = 0
         if not self.keys:
-            print("[GroqKeyManager] Warning: No Groq API keys found in environment.")
+            logger.warning("No Groq API keys found in the environment.")
         else:
-            print(
-                f"[GroqKeyManager] Initialized with pool of {len(self.keys)} Groq key(s)."
-            )
+            logger.info("Initialized Groq key pool with %d key(s).", len(self.keys))
 
     # Returns a Groq client initialized with the currently active API key.
     def get_client(self) -> Groq:
@@ -64,8 +117,11 @@ class GroqKeyManager:
                 return Groq(api_key="missing")
             old_idx = self.current_idx
             self.current_idx = (self.current_idx + 1) % len(self.keys)
-            print(
-                f"[GroqKeyManager] Rotated active key: #{old_idx} -> #{self.current_idx} (of {len(self.keys)} total keys)."
+            logger.debug(
+                "Rotated active Groq key index from %d to %d (pool size=%d).",
+                old_idx,
+                self.current_idx,
+                len(self.keys),
             )
             return Groq(api_key=self.keys[self.current_idx])
 
@@ -864,6 +920,32 @@ class ResearchSession:
         self.button_registry = {}
         self.tool_names = {}
         self.link_list_info = {}
+        self.stage_timings: dict[str, dict[str, float | int]] = {}
+        self.trace_events: list[dict] = []
+        self._trace_sequence = 0
+        self.page_scan_count = 0
+
+    # Aggregates a completed stage duration without mixing data between jobs.
+    def record_stage_timing(self, stage: str, duration_seconds: float) -> None:
+        timing = self.stage_timings.setdefault(
+            stage,
+            {"count": 0, "total_seconds": 0.0, "max_seconds": 0.0},
+        )
+        timing["count"] = int(timing["count"]) + 1
+        timing["total_seconds"] = float(timing["total_seconds"]) + max(
+            duration_seconds, 0.0
+        )
+        timing["max_seconds"] = max(
+            float(timing["max_seconds"]), max(duration_seconds, 0.0)
+        )
+
+    # Assigns a stable per-job sequence number and timestamp to a trace event.
+    def record_trace_event(self, event: dict) -> int:
+        self._trace_sequence += 1
+        event["sequence"] = self._trace_sequence
+        event["recorded_at"] = datetime.now(timezone.utc).isoformat()
+        self.trace_events.append(event)
+        return self._trace_sequence
 
     # Rebuilds target_manager and priority_fields from the active entity_type schema.
     def _rebuild_targets(self) -> None:
@@ -927,8 +1009,10 @@ class ResearchSession:
     def set_target_url(self, url: str):
         self.start_url = url
         self.base_domain = urlsplit(url).netloc.lower().removeprefix("www.")
-        print(
-            f"[Research Config:{self.job_id[:8]}] Target URL set to: {self.start_url} (base domain: {self.base_domain})"
+        logger.info(
+            "job=%s target configured: %s",
+            self.job_id[:8],
+            safe_url_for_log(self.start_url),
         )
 
     # Registers a URL in this session's link registry and returns its integer ID.
@@ -1031,7 +1115,13 @@ class ResearchSession:
             if t["target"] == field:
                 t["status"] = "found"
 
-        print(f"\n saved verification: {entry} \n")
+        logger.info(
+            "job=%s verification recorded: field=%s status=%s confidence=%d%%",
+            self.job_id[:8],
+            field,
+            norm_status,
+            conf,
+        )
         return f"verified '{field}' ({norm_status}, {conf}%)"
 
     # Groups all field verifications into verified, updates, and unverified sections and saves them to SQLite.
@@ -1076,7 +1166,7 @@ class ResearchSession:
             target_url=self.start_url,
             college_name=self.college_name,
         )
-        print(f"Verification result saved to SQLite (job_id={self.job_id})")
+        logger.info("job=%s verification results saved.", self.job_id[:8])
         return result
 
 
@@ -1312,9 +1402,16 @@ def load_previous_results(session=None, file_path: str | None = None):
                         if t["target"] == k:
                             t["status"] = "found"
                             loaded_count += 1
-            print(f"Resumed {loaded_count} previously found fields from SQLite")
+            logger.info(
+                "job=%s resumed %d previously saved field(s).",
+                session.job_id[:8] if session is not None else "standalone",
+                loaded_count,
+            )
     except Exception as e:
-        print(f"Could not load previous results from SQLite: {e}")
+        logger.warning(
+            "Could not load previous results from SQLite (error_type=%s).",
+            type(e).__name__,
+        )
 
 
 # Sets the target URL and base domain on the provided session or legacy globals.
@@ -1326,8 +1423,9 @@ def set_target_url(url: str, session=None):
     global START_URL, BASE_DOMAIN
     START_URL = url
     BASE_DOMAIN = urlsplit(url).netloc.lower().removeprefix("www.")
-    print(
-        f"[Research Config] Target URL set to: {START_URL} (base domain: {BASE_DOMAIN})"
+    logger.info(
+        "Research target configured: %s",
+        safe_url_for_log(START_URL),
     )
 
 
@@ -1340,14 +1438,14 @@ def reset_research_session(clear_saved_file: bool = False, session=None):
         session.target_field = None
         for t in session.target_manager:
             t["status"] = "unknown"
-        print(f"[Research Session:{session.job_id[:8]}] Session state reset for fresh crawl.")
+        logger.info("job=%s session state reset for a fresh crawl.", session.job_id[:8])
         return
     global notes, target_field
     notes.clear()
     target_field = None
     for t in target_manager:
         t["status"] = "unknown"
-    print("[Research Session] Session state reset for fresh crawl.")
+    logger.info("Session state reset for a fresh crawl.")
 
 
 def normalize_date_str(date_str, reference_year=None):
@@ -1635,7 +1733,11 @@ def save_note(field, value, page=None, session=None):
     elif target_field and target_field.get("target") == field:
         target_field["status"] = "found"
 
-    print(f"\n saved note: {note_entery} \n")
+    logger.info(
+        "job=%s note recorded: field=%s",
+        session.job_id[:8] if session is not None else "standalone",
+        field,
+    )
     return f"saved ({len(active_notes)} notes)"  # short confirmation only, not the facts
 
 
@@ -1841,12 +1943,12 @@ def save_results(session=None):
             target_url=session.start_url,
             college_name=session.college_name,
         )
-        print(f"Result saved to SQLite (job_id={session.job_id})")
+        logger.info("job=%s research results saved.", session.job_id[:8])
     else:
         fallback_id = str(uuid.uuid4())
         result["job_id"] = fallback_id
         save_job_result(job_id=fallback_id, result=result)
-        print(f"Result saved to SQLite (job_id={fallback_id})")
+        logger.info("job=%s research results saved.", fallback_id[:8])
     return result
 
 
@@ -2015,7 +2117,10 @@ def ask_llm_for_relevant_controls(candidates):
             ]
             return list(dict.fromkeys(selected))
     except Exception as e:
-        print(f"LLM control selection warning: {e}")
+        logger.warning(
+            "Control selection failed; using parsed fallback identifiers (error_type=%s).",
+            type(e).__name__,
+        )
         try:
             matches = [int(m) for m in re.findall(r"\b\d+\b", content)]
             valid_ids = {c["id"] for c in candidates}
@@ -2043,7 +2148,13 @@ def clean_text(text):
 # main loop helpers
 # Marks an exhausted target field as notFound and navigates back to the session's start URL.
 def interrupt_and_change(page, message, target_field, count=0, session=None):
-    print("interrupted at iteration limit ---------")
+    job_id = session.job_id[:8] if session is not None else "standalone"
+    logger.warning(
+        "job=%s search budget exhausted for field=%s after %d iteration(s).",
+        job_id,
+        target_field["target"],
+        count,
+    )
     active_tm = session.target_manager if session is not None else target_manager
     for tf in active_tm:
         if tf["target"] == target_field["target"]:
@@ -2051,10 +2162,13 @@ def interrupt_and_change(page, message, target_field, count=0, session=None):
     target_field["status"] = "notFound"
     next_target = next_target_field(session=session)
     if next_target is None:
-        print("No more unchecked targets remaining.")
+        logger.info("job=%s no unchecked targets remain.", job_id)
         return None
-    print(
-        f"target {target_field['target']} exhausted its search budget. Switching to next target: {next_target['target']}"
+    logger.info(
+        "job=%s switching target: %s -> %s",
+        job_id,
+        target_field["target"],
+        next_target["target"],
     )
     start_url = session.start_url if session is not None else START_URL
     page.goto(start_url, timeout=60000, wait_until="domcontentloaded")

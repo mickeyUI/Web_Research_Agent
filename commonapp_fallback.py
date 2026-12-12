@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import os
 import re
 import sys
@@ -10,13 +11,17 @@ from dotenv import load_dotenv
 from google import genai
 from playwright.sync_api import sync_playwright
 
+from app_logging import LOGGER_NAMESPACE, safe_url_for_log
 from helper_functions import (
     NOTE_FIELDS,
     clean_text,
     get_missing_fields,
     get_notes_summary,
     save_note,
+    timed_stage,
 )
+
+logger = logging.getLogger(f"{LOGGER_NAMESPACE}.{__name__}")
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore
@@ -82,7 +87,10 @@ def is_session_expired() -> bool:
                             return True
                         return False
     except Exception as e:
-        print(f"[CommonApp] Error inspecting session token: {e}")
+        logger.warning(
+            "Could not inspect Common App session token (error_type=%s).",
+            type(e).__name__,
+        )
     return True
 
 
@@ -94,29 +102,31 @@ def get_authenticated_context(p, headless: bool = False):
     expired = is_session_expired()
     if not expired:
         try:
-            print(
-                f"[CommonApp] Active session found in '{SESSION_FILE}'. Launching browser..."
-            )
+            logger.info("Active Common App session found; launching browser.")
             browser = p.chromium.launch(headless=headless, args=["--start-maximized"])
             context = browser.new_context(storage_state=SESSION_FILE, no_viewport=True)
             page = context.new_page()
 
-            print("[CommonApp] Validating session on dashboard...")
+            logger.debug("Validating Common App session on the dashboard.")
             page.goto(DASHBOARD_URL, timeout=45000, wait_until="domcontentloaded")
             page.wait_for_timeout(3000)
 
             current_url = page.url.lower()
             if "error" not in current_url and "login" not in current_url:
-                print("[CommonApp] Session confirmed active and authenticated!")
+                logger.info("Common App session is active and authenticated.")
                 return browser, context, page
 
-            print(
-                f"[CommonApp] Redirected to unexpected URL: {current_url}. Re-authenticating..."
+            logger.warning(
+                "Common App session redirected to %s; interactive login is required.",
+                safe_url_for_log(current_url),
             )
             context.close()
             browser.close()
         except Exception as e:
-            print(f"[CommonApp] Warning during session restoration: {e}")
+            logger.warning(
+                "Common App session restoration failed (error_type=%s).",
+                type(e).__name__,
+            )
 
     # Prompt for manual login if session expired or missing
     print("\n" + "=" * 70)
@@ -133,15 +143,21 @@ def get_authenticated_context(p, headless: bool = False):
     try:
         page.goto(LOGIN_URL, timeout=60000, wait_until="domcontentloaded")
     except Exception as e:
-        print(f"[CommonApp] Navigation to login page note: {e}")
+        logger.warning(
+            "Could not automatically open the Common App login page (error_type=%s).",
+            type(e).__name__,
+        )
 
     input("\n>>> Press Enter after you have logged in to Common App... ")
 
     try:
         context.storage_state(path=SESSION_FILE)
-        print(f"[CommonApp] Fresh login session saved to '{SESSION_FILE}'.\n")
+        logger.info("Fresh Common App login session saved.")
     except Exception as e:
-        print(f"[CommonApp] Failed to save session state: {e}")
+        logger.error(
+            "Could not save Common App login session state (error_type=%s).",
+            type(e).__name__,
+        )
 
     return browser, context, page
 
@@ -154,9 +170,7 @@ def resolve_commonapp_explore_url(page, college_name: str) -> str | None:
     """
     clean_name = re.sub(r"\(.*?\)", "", college_name).strip()
     clean_name = re.sub(r"\s+-\s+.*$", "", clean_name).strip()
-    print(
-        f"[CommonApp Explore Search] Resolving explore catalog for: '{clean_name}'..."
-    )
+    logger.debug("Resolving Common App explore profile for %r.", clean_name)
 
     # 1. Fast Direct Slug Check (Instant HTTP GET check via Playwright context)
     try:
@@ -166,19 +180,27 @@ def resolve_commonapp_explore_url(page, college_name: str) -> str | None:
             try:
                 resp = req.get(cand_url, timeout=5000)
                 if resp.status == 200:
-                    print(
-                        f"[CommonApp Explore Search] Direct slug matched: '{clean_name}' -> {cand_url}"
+                    logger.info(
+                        "Common App profile resolved by direct slug (college=%r, profile=%s).",
+                        clean_name,
+                        safe_url_for_log(cand_url),
                     )
                     return cand_url
             except Exception:
                 pass
     except Exception as e:
-        print(f"[CommonApp Explore Search] Direct slug check skipped: {e}")
+        logger.warning(
+            "Common App direct slug lookup failed (error_type=%s).",
+            type(e).__name__,
+        )
 
     try:
         search_query = quote(clean_name)
         search_url = f"https://www.commonapp.org/search/?q={search_query}"
-        print(f"[CommonApp Explore Search] Querying search endpoint: {search_url} ...")
+        logger.debug(
+            "Searching the Common App catalog (url=%s).",
+            safe_url_for_log(search_url),
+        )
         page.goto(search_url, timeout=30000, wait_until="domcontentloaded")
         try:
             page.locator("a[href*='/explore/']").first.wait_for(timeout=6000)
@@ -198,16 +220,23 @@ def resolve_commonapp_explore_url(page, college_name: str) -> str | None:
             # Exact or prefix match (e.g. 'California Institute of Technology (Caltech)')
             if target_lower in txt_clean or txt_clean.startswith(target_lower):
                 full_url = urljoin("https://www.commonapp.org", href)
-                print(f"[CommonApp Explore Search] Found matching college: '{txt}' -> {full_url}")
+                logger.info(
+                    "Common App catalog match found (profile=%s).",
+                    safe_url_for_log(full_url),
+                )
                 return full_url
 
-        print(
-            f"[CommonApp Explore Search] No college profile found for '{clean_name}' on Common App."
+        logger.info(
+            "No Common App catalog profile found for %r.",
+            clean_name,
         )
         return None
 
     except Exception as e:
-        print(f"[CommonApp Explore Search] Search error: {e}")
+        logger.warning(
+            "Common App catalog search failed (error_type=%s).",
+            type(e).__name__,
+        )
         return None
 
 
@@ -220,23 +249,27 @@ def scrape_public_explore_profile(page, college_name: str) -> str:
     """
     profile_url = resolve_commonapp_explore_url(page, college_name)
     if not profile_url:
-        print(f"[CommonApp] Could not resolve public profile URL for '{college_name}'.")
+        logger.warning("Could not resolve a public Common App profile.")
         return ""
 
-    print(f"[CommonApp] Querying public profile: {profile_url} ...")
+    logger.debug(
+        "Retrieving public Common App profile (url=%s).",
+        safe_url_for_log(profile_url),
+    )
     try:
         res = page.goto(profile_url, timeout=30000, wait_until="domcontentloaded")
         page.wait_for_timeout(3000)
 
         if not res or res.status != 200:
-            print(
-                f"[CommonApp] Public profile returned HTTP status {res.status if res else 'None'}."
+            logger.warning(
+                "Common App public profile returned an unexpected HTTP status (status=%s).",
+                res.status if res else "no response",
             )
             return ""
 
         title = page.title()
         if "not found" in title.lower() or "404" in title:
-            print(f"[CommonApp] Page title indicates 404/not found: '{title}'.")
+            logger.warning("Common App public profile page indicates it was not found.")
             return ""
 
         # Click 'Read more' if present to expand full text description
@@ -249,15 +282,20 @@ def scrape_public_explore_profile(page, college_name: str) -> str:
             pass
 
         body_text = page.inner_text("body")
-        print(
-            f"[CommonApp] Successfully retrieved public profile for '{college_name}' ({len(body_text)} chars)."
+        logger.info(
+            "Common App public profile retrieved (characters=%d, url=%s).",
+            len(body_text),
+            safe_url_for_log(profile_url),
         )
         return f"=== COMMON APP PUBLIC PROFILE ({profile_url}) ===\n" + clean_text(
             body_text
         )
 
     except Exception as e:
-        print(f"[CommonApp] Public profile fetch error: {e}")
+        logger.warning(
+            "Common App public profile retrieval failed (error_type=%s).",
+            type(e).__name__,
+        )
         return ""
 
 
@@ -266,7 +304,7 @@ def scrape_portal_college(page, college_name: str) -> str:
     Searches and extracts college data from within the authenticated applicant portal (apply.commonapp.org).
     """
     clean_target = college_name.strip()
-    print(f"[CommonApp Portal] Searching portal for: '{clean_target}'...")
+    logger.debug("Searching the authenticated Common App portal for %r.", clean_target)
 
     try:
         page.goto(DASHBOARD_URL, timeout=45000, wait_until="domcontentloaded")
@@ -282,8 +320,8 @@ def scrape_portal_college(page, college_name: str) -> str:
 
             body_text = page.inner_text("body")
             if clean_target.lower() in body_text.lower():
-                print(
-                    f"[CommonApp Portal] '{clean_target}' already in My Colleges. Opening details..."
+                logger.info(
+                    "College already exists in Common App My Colleges; opening its details."
                 )
                 col_item = page.locator(f"text={clean_target}").first
                 if col_item.is_visible(timeout=3000):
@@ -341,7 +379,10 @@ def scrape_portal_college(page, college_name: str) -> str:
                             )
 
     except Exception as e:
-        print(f"[CommonApp Portal] Portal search notice: {e}")
+        logger.warning(
+            "Common App portal search failed (error_type=%s).",
+            type(e).__name__,
+        )
 
     return ""
 
@@ -354,7 +395,7 @@ def find_and_scrape_college(page, college_name: str) -> tuple[str, str]:
     Returns (scraped_text, source_url).
     """
     clean_target = college_name.strip()
-    print(f"\n[CommonApp] Resolving profile for: '{clean_target}'...")
+    logger.info("Resolving Common App profile for %r.", clean_target)
 
     # Step 1: Public Explore Profile
     public_text = scrape_public_explore_profile(page, clean_target)
@@ -377,8 +418,9 @@ def find_and_scrape_college(page, college_name: str) -> tuple[str, str]:
         combined.append(portal_text)
 
     if not combined:
-        print(
-            f"[CommonApp] '{clean_target}' is not listed on Common App. Gracefully skipping platform fallback."
+        logger.info(
+            "No Common App profile data found for %r; skipping fallback extraction.",
+            clean_target,
         )
         return "", ""
 
@@ -403,13 +445,16 @@ def extract_notes_from_commonapp_text(
 
     missing = get_missing_fields(session=session)
     if not missing:
-        print("[CommonApp Extractor] No missing fields remaining. Skipping extraction.")
+        logger.debug("Common App extraction skipped; no research fields remain.")
         return []
 
     missing_names = [m["target"] for m in missing]
     missing_descriptions = {m["target"]: m.get("discription", "") for m in missing}
 
-    print(f"[CommonApp Extractor] Missing fields to extract: {missing_names}")
+    logger.info(
+        "Common App extraction started (missing_fields=%d).",
+        len(missing_names),
+    )
 
     prompt = f"""You are a specialized admissions data extraction assistant.
 Inspect the following text extracted from official Common App admissions sources for {college_name}.
@@ -489,14 +534,18 @@ Common App Page Text:
 
             save_note(field_name, val_str, page=mock_page, session=session)
             saved_items.append({"field": field_name, "value": val_str})
-            print(
-                f"[CommonApp Extractor] Saved note for '{field_name}' -> {val_str[:80]}"
+            logger.debug(
+                "Common App extraction recorded a field (field=%s).",
+                field_name,
             )
 
         return saved_items
 
     except Exception as e:
-        print(f"[CommonApp Extractor] Extraction error: {e}")
+        logger.error(
+            "Common App extraction failed (error_type=%s).",
+            type(e).__name__,
+        )
         return []
 
 
@@ -505,30 +554,32 @@ def _execute_fallback_with_playwright(
     p, college_name: str, session=None
 ) -> list[dict]:
     """Helper that runs the browser automation using the provided Playwright instance."""
-    browser = p.chromium.launch(headless=True, args=["--start-maximized"])
-    context = browser.new_context(no_viewport=True)
-    page = context.new_page()
+    with timed_stage(session, "commonapp_browser_startup"):
+        browser = p.chromium.launch(headless=True, args=["--start-maximized"])
+        context = browser.new_context(no_viewport=True)
+        page = context.new_page()
 
     try:
-        scraped_text, source_url = find_and_scrape_college(page, college_name)
+        with timed_stage(session, "commonapp_scrape"):
+            scraped_text, source_url = find_and_scrape_college(page, college_name)
         if not scraped_text or len(scraped_text) < 100:
-            print(
-                f"[CommonApp Fallback] Could not retrieve Common App profile for '{college_name}'."
-            )
+            logger.warning("Common App fallback could not retrieve a usable profile.")
             return []
 
-        print(
-            f"[CommonApp Fallback] Scraped {len(scraped_text)} characters from {source_url}. Running Gemini extraction..."
+        logger.info(
+            "Common App profile retrieved (characters=%d, source=%s); starting extraction.",
+            len(scraped_text),
+            safe_url_for_log(source_url),
         )
-        recovered = extract_notes_from_commonapp_text(
-            scraped_text, college_name, page_url=source_url, session=session
-        )
+        with timed_stage(session, "commonapp_extraction"):
+            recovered = extract_notes_from_commonapp_text(
+                scraped_text, college_name, page_url=source_url, session=session
+            )
 
-        print(
-            f"\n[CommonApp Fallback] Recovered {len(recovered)} field(s) from Common App:"
+        logger.info(
+            "Common App fallback extraction finished (fields_recovered=%d).",
+            len(recovered),
         )
-        for item in recovered:
-            print(f"  - {item['field']}: {item['value'][:80]}")
 
         return recovered
 
@@ -548,17 +599,14 @@ def run_commonapp_fallback(
     Main fallback entry point called by playwright_tools.py.
     Orchestrates search, scraping, and Gemini extraction for the active ResearchSession.
     """
-    print(f"\n{'=' * 65}")
-    print(
-        f"[CommonApp Fallback] Initiating fallback enrichment for '{college_name}'..."
+    logger.info(
+        "Starting Common App fallback enrichment (college=%r).",
+        college_name,
     )
-    print(f"{'=' * 65}")
 
     missing_start = get_missing_fields(session=session)
     if not missing_start:
-        print(
-            "[CommonApp Fallback] All fields are already satisfied. No fallback required."
-        )
+        logger.debug("Common App fallback skipped; all research fields are satisfied.")
         return []
 
     # If an active Playwright instance was provided from outer context, use it directly
