@@ -29,7 +29,7 @@ from db import (
     init_db,
     mark_stale_jobs_failed,
 )
-from helper_functions import previous_result
+from helper_functions import normalize_college_name, previous_result
 from playwright_tools import start_researching
 
 logger = logging.getLogger(f"{LOGGER_NAMESPACE}.{__name__}")
@@ -103,17 +103,18 @@ class VerifyRequest(BaseModel):
 @app.post("/research", status_code=202)
 async def research_endpoint(payload: ResearchRequest):
     job_id = str(uuid.uuid4())
+    college_name = normalize_college_name(payload.college_name)
     job = create_job(
         job_id=job_id,
         target_url=payload.url,
-        college_name=payload.college_name,
+        college_name=college_name,
         mode="extract",
         entity_type=payload.entity_type,
     )
     _submit_job(
         job_id=job_id,
         target_url=payload.url,
-        college_name=payload.college_name,
+        college_name=college_name,
         fresh=payload.fresh,
         mode="extract",
         entity_type=payload.entity_type,
@@ -131,17 +132,18 @@ async def research_endpoint(payload: ResearchRequest):
 @app.post("/verify", status_code=202)
 async def verify_endpoint(payload: VerifyRequest):
     job_id = str(uuid.uuid4())
+    college_name = normalize_college_name(payload.college_name)
     job = create_job(
         job_id=job_id,
         target_url=payload.url,
-        college_name=payload.college_name,
+        college_name=college_name,
         mode="verify",
         entity_type=payload.entity_type,
     )
     _submit_job(
         job_id=job_id,
         target_url=payload.url,
-        college_name=payload.college_name,
+        college_name=college_name,
         fresh=True,
         mode="verify",
         entity_type=payload.entity_type,

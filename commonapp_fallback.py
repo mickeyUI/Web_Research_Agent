@@ -462,13 +462,11 @@ Inspect the following text extracted from official Common App admissions sources
 Target fields to extract if present in the text:
 {json.dumps(missing_descriptions, indent=2)}
 
-Also extract `deadline`, `application_fee`, `sat_required`, `need_blind`, `english_proficiency_required`, and `accepted_application_platform` if mentioned.
-
 Rules:
-1. Extract only facts directly stated in the text.
-2. For `deadline`, return a list of objects with:
+1. Extract ONLY fields listed in Target fields above whose facts are directly stated in the text.
+2. For `university_deadlines`, return a list of objects with:
    - 'deadline_type': decision round (e.g. 'Early Decision', 'Regular Decision', 'Early Action', 'Financial Aid')
-   - 'date': ISO format 'YYYY-MM-DD'
+   - 'deadline_date': ISO format 'YYYY-MM-DD'
 3. For boolean fields (`need_blind`, `sat_required`, `english_proficiency_required`):
    - Return true if required, applicable, or confirmed.
    - Return false if not required (e.g. test-optional, test-free, test-blind, need-aware, waived).

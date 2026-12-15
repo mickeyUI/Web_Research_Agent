@@ -634,7 +634,7 @@ UNIVERSITY_HUBS = [
             "accepted_english_proficiency_tests",
             "recommendation_letter_types",
         ],
-        "max_cycles": 25,
+        "max_cycles": 10,
     },
     {
         "hub_id": "university_financial_aid_hub",
@@ -652,7 +652,7 @@ UNIVERSITY_HUBS = [
             "annual_tuition_coverage_cost",
             "need_blind",
         ],
-        "max_cycles": 15,
+        "max_cycles": 8,
     },
     {
         "hub_id": "university_institutional_hub",
@@ -672,7 +672,7 @@ UNIVERSITY_HUBS = [
             "campus_locations",
             "university_type",
         ],
-        "max_cycles": 10,
+        "max_cycles": 6,
     },
 ]
 
@@ -805,33 +805,80 @@ def get_field_definitions(entity_type: str = "university") -> list[dict]:
     return SCHOLARSHIP_FIELDS if entity_type == "scholarship" else fields
 
 
-# Builds the save_note tool schema scoped to the given entity_type's NOTE_FIELDS.
+# Builds the batched extraction tool schema scoped to the entity's valid note fields.
 def get_ext_tools(entity_type: str = "university") -> list:
     note_fields = get_note_fields(entity_type)
     return [
         {
             "type": "function",
             "function": {
-                "name": "save_note",
+                "name": "save_notes",
                 "description": (
-                    "Save one fact you found on the current page. Call it once per fact. "
-                    "For list fields, give the items separated by commas."
+                    "Save all supported facts found on the current page in one batch. "
+                    "Include one object per fact. For list fields, give the items separated by commas. "
+                    "For boolean fields (e.g. need_blind, sat_required, english_proficiency_required), "
+                    "pass strictly 'true' or 'false'."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "field": {
-                            "type": "string",
-                            "enum": note_fields,
-                            "description": f"which {entity_type} field this fact belongs to",
+                        "notes": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "field": {
+                                        "type": "string",
+                                        "enum": note_fields,
+                                        "description": f"which {entity_type} field this fact belongs to",
+                                    },
+                                    "value": {
+                                        "type": "string",
+                                        "description": "the fact itself",
+                                    },
+                                },
+                                "required": ["field", "value"],
+                            },
                         },
-                        "value": {"type": "string", "description": "the fact itself"},
                     },
-                    "required": ["field", "value"],
+                    "required": ["notes"],
                 },
             },
         }
     ]
+
+
+def normalize_college_name(value: str | None) -> str | None:
+    """Trim a supplied college name and discard empty or schema-placeholder values."""
+    if not isinstance(value, str):
+        return None
+    normalized = " ".join(value.split())
+    if not normalized or normalized.casefold() in {"string", "none", "null", "n/a", "na"}:
+        return None
+    return normalized
+
+
+def resolve_college_name(
+    candidate: str | None,
+    start_url: str,
+    notes_for_session: list[dict] | None = None,
+) -> str | None:
+    """Choose a supplied name, an organization note, or a readable hostname label."""
+    normalized = normalize_college_name(candidate)
+    if normalized:
+        return normalized
+
+    for note in notes_for_session or []:
+        if isinstance(note, dict) and note.get("field") == "organization":
+            normalized = normalize_college_name(note.get("value"))
+            if normalized:
+                return normalized
+
+    hostname = urlsplit(start_url).hostname
+    if not hostname:
+        return None
+    first_label = hostname.lower().removeprefix("www.").split(".", 1)[0]
+    return first_label.replace("-", " ").title() or None
 
 
 # Builds the save_verification tool schema scoped to the given entity_type's NOTE_FIELDS.
@@ -914,6 +961,9 @@ class ResearchSession:
         self.target_field = self.next_target_field()
         self.current_hub = None
         self.visited_links = []
+        self.scanned_urls = set()
+        self.discovered_links = {}
+        self.commonapp_attempted_name = None
         self.page_history = []
         self.link_registry = {}
         self.url_to_id = {}
@@ -1435,6 +1485,9 @@ def reset_research_session(clear_saved_file: bool = False, session=None):
     if session is not None:
         session.notes.clear()
         session.verifications.clear()
+        session.scanned_urls.clear()
+        session.discovered_links.clear()
+        session.commonapp_attempted_name = None
         session.target_field = None
         for t in session.target_manager:
             t["status"] = "unknown"
@@ -1675,6 +1728,23 @@ def _coerce_int(val) -> int | None:
     return int(round(f)) if f is not None else None
 
 
+BOOLEAN_NOTE_FIELDS = {
+    "need_blind",
+    "sat_required",
+    "english_proficiency_required",
+    "international_students_eligible",
+    "work_experience_required",
+    "accommodation_covered",
+    "health_insurance_covered",
+    "travel_allowance_covered",
+    "visa_costs_covered",
+    "requires_university_admission",
+    "separate_scholarship_application",
+    "renewable",
+    "degree_required_before_application",
+}
+
+
 # Coerces a raw extracted value to bool (for Postgres bool columns), or returns None.
 def _coerce_bool(val) -> bool | None:
     if isinstance(val, bool):
@@ -1686,6 +1756,38 @@ def _coerce_bool(val) -> bool | None:
         return True
     if s in ("false", "no", "0"):
         return False
+    # Handle explanatory phrases returned by LLMs for boolean fields.
+    if any(
+        neg in s
+        for neg in (
+            "not required",
+            "not needed",
+            "waived",
+            "test-optional",
+            "test optional",
+            "test-free",
+            "test-blind",
+            "need-aware",
+            "need aware",
+            "not covered",
+            "does not",
+            "not eligible",
+        )
+    ):
+        return False
+    if any(
+        pos in s
+        for pos in (
+            "required",
+            "mandatory",
+            "need-blind",
+            "need blind",
+            "covered",
+            "eligible",
+            "renewable",
+        )
+    ):
+        return True
     return None
 
 
@@ -1710,6 +1812,11 @@ def save_note(field, value, page=None, session=None):
     valid_fields = get_note_fields(entity_type)
     if field not in valid_fields:
         return f"error: unknown field '{field}'. Use one of: {', '.join(valid_fields)}"
+    if field in BOOLEAN_NOTE_FIELDS:
+        parsed_bool = _coerce_bool(value)
+        if parsed_bool is None:
+            return f"error: boolean field '{field}' requires 'true' or 'false' (got {value!r})"
+        value = "true" if parsed_bool else "false"
     active_page = page if page is not None else (session.page if session is not None else None)
     source_url = (
         active_page.url
@@ -1739,6 +1846,34 @@ def save_note(field, value, page=None, session=None):
         field,
     )
     return f"saved ({len(active_notes)} notes)"  # short confirmation only, not the facts
+
+
+def save_notes(notes, page=None, session=None):
+    """Save a batch of extracted facts through the existing single-note validation path."""
+    if not isinstance(notes, list):
+        return "error: notes must be a list"
+    if not notes:
+        return "no supported facts to save"
+
+    results = []
+    saved_count = 0
+    for index, entry in enumerate(notes, start=1):
+        if not isinstance(entry, dict):
+            result = "error: each note must be an object with field and value"
+        else:
+            field = entry.get("field")
+            value = entry.get("value")
+            if not isinstance(field, str) or not isinstance(value, str):
+                result = "error: field and value must be strings"
+            else:
+                result = save_note(field, value, page=page, session=session)
+
+        if result.startswith("saved"):
+            saved_count += 1
+            result = "saved"
+        results.append(f"{index}: {result}")
+
+    return f"saved {saved_count}/{len(notes)} entries; " + "; ".join(results)
 
 
 # Assembles recorded notes into the university or scholarship Postgres-aligned schema and saves to SQLite.
@@ -2056,6 +2191,45 @@ def filter_candidates_for_llm(candidates):
             }
         )
     return filtered
+
+
+_RELEVANT_CONTROL_TEXT = re.compile(
+    r"\b(admission|apply|application|deadline|tuition|financial aid|scholarship|"
+    r"eligibility|eligible|requirement|international|transfer|first[- ]year|"
+    r"undergraduate|graduate|test[- ]optional|sat|act|toefl|ielts|"
+    r"english proficiency|fee|cost|award|funding|aid|grant|fellowship|"
+    r"essay|recommendation|decision round)\b",
+    re.IGNORECASE,
+)
+_IRRELEVANT_CONTROL_TEXT = re.compile(
+    r"\b(alumni|athletics|sports?|social media|newsletter|press|news|"
+    r"events?|calendar|giving|donations?|bookstore|campus store)\b",
+    re.IGNORECASE,
+)
+
+
+def select_obvious_controls(candidates: list[dict]) -> tuple[list[int], list[dict]]:
+    """Select clearly relevant controls locally and return ambiguous ones for LLM review."""
+    selected_ids = []
+    ambiguous = []
+    for candidate in candidates:
+        if candidate.get("target_hidden") is False:
+            continue
+
+        location = str(candidate.get("location", "")).casefold()
+        if location in {"navigation", "footer"}:
+            continue
+
+        text = " ".join(
+            str(candidate.get(key) or "")
+            for key in ("control_text", "target_text")
+        )
+        if _RELEVANT_CONTROL_TEXT.search(text):
+            selected_ids.append(candidate["id"])
+        elif not _IRRELEVANT_CONTROL_TEXT.search(text):
+            ambiguous.append(candidate)
+
+    return selected_ids, ambiguous
 
 
 # Uses an LLM to select which expandable controls on the page are relevant to scholarship/admissions research.

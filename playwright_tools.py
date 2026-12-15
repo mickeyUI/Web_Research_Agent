@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -46,7 +47,10 @@ from helper_functions import (
     notes,
     reset_research_session,
     save_note,
+    save_notes,
     save_results,
+    resolve_college_name,
+    select_obvious_controls,
     short_path,
     target_manager,
     trace_event,
@@ -141,39 +145,56 @@ BROWSER_SEMAPHORE = threading.Semaphore(2)
 client = groq_manager.get_client()
 
 
-# Prunes older get_links tool outputs from conversation history using the active session's metadata.
-def prune_older_get_links(messages: list, session=None) -> list:
-    """
-    Scans conversation history and keeps only the MOST RECENT get_links tool result in full.
-    Replaces older get_links tool outputs with a short placeholder so the context window
-    and daily token usage do not snowball across cycles.
-    """
+# Compacts stale navigator tool results while retaining their call/result protocol.
+def prune_older_get_links(
+    messages: list, session=None, aggressive: bool = False
+) -> list:
+    """Compact stale tool results without breaking their assistant-call/result pairing."""
     active_tool_names = session.tool_names if session is not None else tool_names
     active_link_info = session.link_list_info if session is not None else link_list_info
-    get_links_indices = []
+    tool_indices = {}
     for idx, msg in enumerate(messages):
         if isinstance(msg, dict) and msg.get("role") == "tool":
             call_id = msg.get("tool_call_id", "")
             fn_name = active_tool_names.get(call_id, "")
             content = str(msg.get("content", ""))
-            if fn_name == "get_links" or content.startswith("[get_links]"):
-                get_links_indices.append(idx)
+            if content.startswith("[get_links]"):
+                fn_name = "get_links"
+            if fn_name in {"get_links", "scanAndExtract", "openPage", "clickButton"}:
+                tool_indices.setdefault(fn_name, []).append(idx)
 
-    if len(get_links_indices) > 1:
-        for idx in get_links_indices[:-1]:
+    keep_counts = {"get_links": 1, "scanAndExtract": 1, "openPage": 1}
+    if not aggressive:
+        keep_counts.update({"clickButton": 2})
+
+    for fn_name, indices in tool_indices.items():
+        keep_count = keep_counts.get(fn_name, 1)
+        if len(indices) <= keep_count:
+            continue
+        for idx in indices[:-keep_count]:
             msg = messages[idx]
             call_id = msg.get("tool_call_id", "")
-            info = active_link_info.get(call_id, {})
-            path = info.get("path", "previous page")
-            count = info.get("count", "multiple")
-            stub = f"(Older link list from {path}: {count} links omitted to conserve tokens.)"
-            if not str(msg.get("content", "")).startswith("(Older link list"):
+            content = str(msg.get("content", ""))
+            if fn_name == "get_links":
+                info = active_link_info.get(call_id, {})
+                path = info.get("path", "previous page")
+                count = info.get("count", "multiple")
+                stub = f"(Older link list from {path}: {count} links omitted to conserve tokens.)"
+            elif fn_name == "scanAndExtract":
+                stub = "(Older extraction result omitted; saved notes remain in the session.)"
+            elif fn_name == "openPage":
+                stub = "(Earlier navigation result omitted; call/result pairing is preserved.)"
+            else:
+                stub = "(Earlier content-control result omitted; call/result pairing is preserved.)"
+            if content != stub:
                 msg["content"] = stub
 
     return messages
 
 
-genai_client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY_DAGNE"))
+genai_client = genai.Client(
+    api_key=os.environ.get("GEMINI_API_KEY_DAGNE") or os.environ.get("GEMINI_API_KEY")
+)
 
 
 def _to_gemini_tools(openai_tools: list) -> list:
@@ -208,7 +229,7 @@ def _to_gemini_tools(openai_tools: list) -> list:
 
 # --------------------------------------------------------- clickButton ----
 # Clicks an interactive tab/accordion button by its btn_id within the active session.
-def clickButton(btn_id: int, session=None):
+def clickButton(btn_id: int, session=None, auto_scan: bool = False):
     """Click a tab/accordion button by its btn_id (from scanAndExtract's button list)."""
     active_registry = (
         session.button_registry if session is not None else button_registry
@@ -226,12 +247,19 @@ def clickButton(btn_id: int, session=None):
             btn.scroll_into_view_if_needed()
             btn.click()
             active_page.wait_for_timeout(700)  # let JS update the DOM
+        if session is not None and active_page and hasattr(active_page, "url"):
+            session.scanned_urls.discard(clean_url(active_page.url))
         logger.info(
             "job=%s content control clicked (button_id=%s, label=%r).",
             session.job_id[:8] if session is not None else "standalone",
             btn_id,
             label,
         )
+        if auto_scan:
+            scan_summary = scanAndExtract(session=session)
+            with timed_stage(session, "link_discovery"):
+                links_text = get_links(session=session)
+            return f"Clicked '{label}'.\n\n{scan_summary}\n\n## Candidate Links on This Page\n{links_text}"
         return f"Clicked '{label}'. Call scanAndExtract again to read the revealed content."
     except Exception as e:
         logger.warning(
@@ -255,6 +283,7 @@ def runFunction(
         "openPage": openPage,
         "scanAndExtract": scanAndExtract,
         "save_note": save_note,
+        "save_notes": save_notes,
         "save_verification": session.save_verification if session is not None else None,
         "save_results": save_results,
         "call_user": call_user,
@@ -266,6 +295,8 @@ def runFunction(
         current_page = session.page if session is not None else globals().get("page")
         if function_name == "save_note":
             return save_note(page=current_page, session=session, **args)
+        elif function_name == "save_notes":
+            return save_notes(page=current_page, session=session, **args)
         elif function_name == "save_verification" and session is not None:
             return session.save_verification(
                 page=current_page, page_text=page_text, **args
@@ -276,10 +307,16 @@ def runFunction(
             link_id = args.get("link_id")
             url = args.get("url")
             return openPage(
-                link_id=link_id, url=url, page=current_page, session=session
+                link_id=link_id,
+                url=url,
+                page=current_page,
+                session=session,
+                auto_inspect=True,
             )
         elif function_name == "clickButton":
-            return clickButton(btn_id=args["btn_id"], session=session)
+            return clickButton(
+                btn_id=args["btn_id"], session=session, auto_scan=True
+            )
         elif function_name == "get_links":
             with timed_stage(session, "link_discovery"):
                 return get_links(session=session)
@@ -455,7 +492,37 @@ def score_candidate_link(
 
 
 # --------------------------------------------------------- get_links ----
-# Collects, filters, and scores visible links on the current page for the active session.
+_GET_LINKS_JS = r"""
+(genericLabels) => {
+  const genericSet = new Set(genericLabels);
+  const anchors = [...document.querySelectorAll("a[href]")].filter(el => !el.closest("svg"));
+  const items = [];
+  for (const el of anchors) {
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === "none" || style.visibility === "hidden" || el.getClientRects().length === 0) {
+      continue;
+    }
+    const href = el.getAttribute("href") || "";
+    const rawLabel = (el.innerText || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+    let region = "content";
+    const regEl = el.closest("nav, header, footer, aside");
+    if (regEl) region = regEl.tagName.toLowerCase();
+    let ctx = "";
+    const normLabel = rawLabel.toLowerCase().replace(/^[ .\u00bb>\u2192\u2026:]+|[ .\u00bb>\u2192\u2026:]+$/g, "");
+    if (rawLabel && genericSet.has(normLabel)) {
+      const container = el.closest("li, p, section, article");
+      if (container) {
+        ctx = (container.innerText || "").replace(rawLabel, "").replace(/\s+/g, " ").trim().slice(0, 60);
+      }
+    }
+    items.push({ href, label: rawLabel, region, ctx });
+  }
+  return { total: anchors.length, items };
+}
+"""
+
+
+# Collects, filters, and scores visible links on the current page in one browser evaluate call.
 def get_links(session=None):
     active_page = session.page if session is not None else globals().get("page")
     active_hub = (
@@ -465,15 +532,13 @@ def get_links(session=None):
     active_tm = session.target_manager if session is not None else target_manager
     active_base_domain = session.base_domain if session is not None else None
 
-    # Links only. Buttons are dropped: they have no URL, so openPage couldn't open them.
-    els = active_page.locator("a[href]:not(svg a)")
     here = clean_url(
         active_page.url
     )  # current page, to skip links that point to itself
+    visited_clean = {clean_url(u) for u in active_visited}
     seen = set()  # URLs already accepted (duplicate check)
     candidates = []
     dropped = []  # (reason, label, url): only used for the debug printout
-    total = els.count()
 
     active_hub_id = (
         active_hub.get("hub_id", "university_admissions_hub")
@@ -481,16 +546,14 @@ def get_links(session=None):
         else "university_admissions_hub"
     )
 
-    for i in range(total):
-        el = els.nth(i)
-        if not el.is_visible():  # skip hidden elements
-            continue
+    eval_data = active_page.evaluate(_GET_LINKS_JS, list(GENERIC_LABELS))
+    total = int(eval_data.get("total", 0))
+    raw_items = eval_data.get("items", [])
 
-        # Cheap checks first. Every el.* call is a browser round trip, so we drop as many
-        # links as possible BEFORE the slow lookups (label, region, context).
-        href = el.get_attribute("href")
+    for item in raw_items:
+        href = item.get("href", "")
         target = clean_url(
-            urljoin(active_page.url, href or "")
+            urljoin(active_page.url, href)
         )  # resolve "/apply" into a full URL
 
         # Capture direct Common App links discovered on the university site
@@ -504,16 +567,15 @@ def get_links(session=None):
         )  # URL-only checks (label not read yet)
         if not reason and target == here:
             reason = "same page"
+        if not reason and target in visited_clean:
+            reason = "already visited"
         if not reason and target in seen:
             reason = "duplicate"
         if reason:
             dropped.append((reason, "", target))
             continue
 
-        # 1) label: visible text, fallback to aria-label for icon-only links
-        label = " ".join(
-            (el.inner_text() or el.get_attribute("aria-label") or "").split()
-        )
+        label = item.get("label", "")
         if not label or len(label) > 100:
             continue
         reason = is_junk(
@@ -524,36 +586,24 @@ def get_links(session=None):
             continue
         seen.add(target)  # accepted: later copies are duplicates
 
-        # 2) region: nav/header/footer/aside ancestor? (shown only when it's not plain content)
-        region = "content"
-        for tag in ("nav", "header", "footer", "aside"):
-            if el.locator(f"xpath=ancestor::{tag}").count() > 0:
-                region = tag
-                break
-
-        # 3) context: only fetched when the label is generic ("read more"), which also skips
-        #    two browser calls for every other link
-        ctx = ""
-        if label.lower().strip(" .»>→…:") in GENERIC_LABELS:
-            parent = el.locator(
-                "xpath=ancestor::*[self::li or self::p or self::section or self::article][1]"
-            )
-            if parent.count():
-                ctx = " ".join(parent.inner_text().replace(label, "").split())[:CTX_MAX]
+        region = item.get("region", "content")
+        ctx = item.get("ctx", "")
+        link_id = register(target, session=session)
 
         score = score_candidate_link(
             label, target, region, active_hub_id, active_visited
         )
-        candidates.append(
-            {
-                "id": register(target, session=session),
-                "label": label[:LABEL_MAX],
-                "path": short_path(target),
-                "region": region,
-                "ctx": ctx,
-                "score": score,
-            }
-        )
+        entry = {
+            "id": link_id,
+            "label": label[:LABEL_MAX],
+            "path": short_path(target),
+            "region": region,
+            "ctx": ctx,
+            "score": score,
+        }
+        candidates.append(entry)
+        if session is not None:
+            session.discovered_links[target] = entry
 
     # Sort candidates by relevance score descending so the most pertinent admissions/aid links come first
     candidates.sort(key=lambda c: c["score"], reverse=True)
@@ -895,8 +945,12 @@ def reveal_relevant_hidden_content(active_page, max_rounds=2, session=None):
         if not unvisited:
             break
 
-        with timed_stage(session, "control_selection_llm"):
-            selected_ids = ask_llm_for_relevant_controls(unvisited)
+        with timed_stage(session, "control_selection_local"):
+            selected_ids, ambiguous = select_obvious_controls(unvisited)
+        if ambiguous:
+            with timed_stage(session, "control_selection_llm"):
+                selected_ids.extend(ask_llm_for_relevant_controls(ambiguous))
+        selected_ids = list(dict.fromkeys(selected_ids))
         if not selected_ids:
             break
 
@@ -918,7 +972,7 @@ def reveal_relevant_hidden_content(active_page, max_rounds=2, session=None):
 
 # ==========================================================================================
 # Navigates the active session's browser page to a registered link_id or direct URL.
-def openPage(link_id=None, url=None, page=None, session=None):
+def openPage(link_id=None, url=None, page=None, session=None, auto_inspect: bool = False):
     current_page = (
         page
         if page is not None
@@ -957,6 +1011,24 @@ def openPage(link_id=None, url=None, page=None, session=None):
         target_url = urljoin(base or active_start_url, target_url)
 
     safe_target = safe_url_for_log(target_url)
+    clean_target = clean_url(target_url)
+    visited_clean = {clean_url(u) for u in active_visited}
+    if (
+        auto_inspect
+        and session is not None
+        and clean_target in visited_clean
+        and clean_target in session.scanned_urls
+    ):
+        logger.debug(
+            "job=%s skipping already visited & scanned page=%s.",
+            session.job_id[:8],
+            safe_target,
+        )
+        return (
+            f"Already visited and scanned {target_url}. "
+            "Do NOT re-open visited pages — pick a different unvisited link_id, or call `save_results` if done."
+        )
+
     logger.info(
         "job=%s navigating to page=%s.",
         session.job_id[:8] if session is not None else "standalone",
@@ -970,7 +1042,7 @@ def openPage(link_id=None, url=None, page=None, session=None):
             )
         logger.debug("Discovering relevant hidden content (page=%s).", safe_target)
         try:
-            reveal_relevant_hidden_content(current_page, 2, session=session)
+            reveal_relevant_hidden_content(current_page, 1, session=session)
         except Exception as e:
             logger.warning(
                 "Hidden content discovery failed (page=%s, error_type=%s).",
@@ -985,7 +1057,22 @@ def openPage(link_id=None, url=None, page=None, session=None):
             type(e).__name__,
         )
         return f"error navigating to '{target_url}': {e}. Try another link from get_links or provide a different URL."
-    return f"navigated to link: {target_url}"
+
+    if not auto_inspect:
+        return f"navigated to link: {target_url}"
+
+    clean_current = clean_url(current_page.url)
+    if session is not None and clean_current in session.scanned_urls:
+        scan_summary = (
+            f"[Extraction Summary on {safe_url_for_log(current_page.url)}]\n"
+            "Already scanned earlier in this session; saved notes remain in the session."
+        )
+    else:
+        scan_summary = scanAndExtract(session=session)
+
+    with timed_stage(session, "link_discovery"):
+        links_text = get_links(session=session)
+    return f"navigated to link: {target_url}\n\n{scan_summary}\n\n## Candidate Links on This Page\n{links_text}"
 
 
 # =====================================================================
@@ -1054,6 +1141,37 @@ def _trace_message_chars(messages) -> int:
     return total
 
 
+def _navigator_bad_request_details(exc) -> dict:
+    """Return safe provider/retry metadata without retaining the error message."""
+    provider_error_code = error_code(exc)
+    if isinstance(provider_error_code, str):
+        provider_error_code = provider_error_code.strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{1,64}", provider_error_code):
+            provider_error_code = None
+    elif not isinstance(provider_error_code, (int, float)):
+        provider_error_code = None
+
+    status_code = getattr(exc, "status_code", None)
+    if not isinstance(status_code, int):
+        status_code = getattr(exc, "code", None)
+    if isinstance(status_code, str) and status_code.isdigit():
+        status_code = int(status_code)
+    if not isinstance(status_code, int) or not 100 <= status_code <= 599:
+        status_code = None
+
+    tool_use_failed = provider_error_code == "tool_use_failed" or (
+        "tool_use_failed" in str(exc).lower()
+    )
+    return {
+        "provider_status_code": status_code,
+        "provider_error_code": provider_error_code,
+        "retry_classification": "tool_use_failed" if tool_use_failed else "bad_request",
+        "retry_action": (
+            "append_tool_guidance_and_retry" if tool_use_failed else "stop"
+        ),
+    }
+
+
 def _trace_argument_summary(arguments) -> dict:
     """Keep only safe scalar identifiers and lengths from tool arguments."""
     if not isinstance(arguments, dict):
@@ -1067,6 +1185,8 @@ def _trace_argument_summary(arguments) -> dict:
     for key, value in arguments.items():
         if key in safe_values and isinstance(value, (str, int, float, bool)):
             summary[key] = str(value)[:80] if isinstance(value, str) else value
+        elif key == "notes" and isinstance(value, list):
+            summary[key] = {"type": "list", "length": len(value)}
         elif key.lower() in {"url", "href"} and isinstance(value, str):
             safe_url = safe_url_for_log(value)
             parts = urlsplit(safe_url)
@@ -1202,7 +1322,7 @@ def scanAndExtract(session=None):
         else "  (none yet)"
     )
     _missing_block = (
-        "\n".join(f"  - {t['target']}: {t['discription'][:120]}" for t in _missing)
+        "\n".join(f"  - {t['target']}: {t['discription']}" for t in _missing)
         if _missing
         else "  (all fields found)"
     )
@@ -1251,7 +1371,7 @@ Page content:
             if session is not None and session.priority_fields
             else ""
         )
-        mode_user_prompt = f"""Inspect the following webpage and save all newly discovered scholarship information using `save_note`.
+        mode_user_prompt = f"""Inspect the following webpage and save all newly discovered scholarship information using `save_notes`.
 ## Active Research Mission
 {f"Hub: {active_hub['title']} ? {active_hub['discription']}" if active_hub else f"Field: {active_target.get('target', 'General')}" if isinstance(active_target, dict) else "General Admissions"}
 {prio_note}
@@ -1261,7 +1381,7 @@ Prioritize finding reliable information for this mission, but do not limit extra
 1. Examine the page content for every field in the FIELDS TO FIND list below.
 2. Identify facts that are explicitly supported by the page.
 3. Do NOT re-save fields listed under ALREADY RECORDED — skip them unless you have a material correction, EXCEPT for `deadline` and list-based fields. For `deadline`, ALWAYS save every newly found deadline (e.g. Early Decision, Early Action, Regular Decision, Financial Aid) with its specific decision round and date, even if another deadline was already recorded.
-4. Use `save_note` to record each new or materially improved finding according to the tool's actual schema.
+4. Use one `save_notes` call with a list of all new or materially improved findings, following the tool's actual schema.
 5. Preserve relevant conditions, dates, amounts, units, and exceptions.
 6. Do not overwrite valid existing information with empty, weaker, or unsupported findings.
 7. If the page contradicts an existing note, preserve the conflicting evidence rather than silently discarding either version.
@@ -1515,6 +1635,8 @@ Page content:
         len(new_notes),
         len(missing_in_hub) if active_hub else len(all_missing),
     )
+    if session is not None and active_page and hasattr(active_page, "url"):
+        session.scanned_urls.add(clean_url(active_page.url))
     return f"[Extraction Summary on {url_path}]\n{yield_msg}\n\n{hub_status}\n\n{guidance}{btn_summary}"
 
 
@@ -1531,26 +1653,65 @@ def error_code(e):
 
 
 NAV_SYSTEM_PROMPT = """You are the navigation agent for a university admissions and scholarship research system.
-Your job is to explore the university website to accomplish the active Research Hub Mission.
+Your job is to explore the website to accomplish the active Research Hub Mission.
+
+How tools work:
+- The opening message already includes the current page's extraction summary and available links.
+- Calling `openPage(link_id)` (or `openPage(url=...)`) automatically navigates, expands relevant sections, scans & extracts facts, AND returns the new page's extraction summary and Candidate Links in one response.
+- Calling `clickButton(btn_id)` automatically clicks the tab/accordion and re-scans the revealed content.
 
 Your workflow:
-1. Call `scanAndExtract` on the current page to extract all admissions and financial information present.
-2. If the result lists "Interactive buttons found on this page", call `clickButton(btn_id)` ONLY if the button label is specifically relevant to the missing fields (e.g. FAQ or Requirements tabs). Otherwise, proceed directly to get_links.
-3. Call `get_links` to view prioritized candidate links on the current page.
-4. Pick the most promising link for the active Research Hub Mission and call `openPage` with its `link_id` (or pass a direct URL string to `openPage` if you know the exact URL).
+1. Review the extraction summary, remaining missing fields, and Candidate Links.
+2. If "Interactive buttons found on this page" lists a button specifically relevant to missing fields, call `clickButton(btn_id)`.
+3. Otherwise pick the most promising unvisited link for the active Research Hub Mission and call `openPage` with its `link_id` (or pass a direct URL string if you know the exact URL).
+4. Keep exploring deeper subpages (e.g. /testing, /international, /financial-aid-enhancements, /costs) until the hub's missing fields are covered.
+5. Call `save_results` once all fields in the hub/site have been investigated.
 
 Additional rules:
-- Stay focused on the active Research Hub Mission (e.g. explore the admissions section thoroughly before moving to financial aid).
-- Consider hierarchical paths: admissions requirements, testing, and deadlines are typically under /admission, /apply, or /international.
-- Skip irrelevant links (e.g. athletics, news, alumni magazine, social media, general student logins).
-- Skip pages already listed under "Recently Visited URLs" — jump to the most relevant unvisited link instead.
-- When all fields across the hub or site have been investigated, call `save_results`.
+- Stay focused on the active Research Hub Mission.
+- Skip irrelevant links (athletics, news, alumni magazine, social media, student logins) and pages already listed under "Recently Visited URLs".
 
-Use only the provided tools: `scanAndExtract`, `clickButton`, `get_links`, `openPage`, `save_results`, `call_user`."""
+Use only the provided tools: `openPage`, `clickButton`, `scanAndExtract`, `get_links`, `save_results`, `call_user`."""
 
 
-# Builds the Navigator's opening user prompt with live context from the active ResearchSession.
-def build_nav_hub_prompt(hub: dict, visited: list, session=None) -> str:
+# Formats the top already-discovered unvisited links scored for a specific hub mission.
+def _build_discovered_hub_links(hub: dict, session, limit: int = 25) -> str:
+    if session is None or not session.discovered_links:
+        return ""
+    hub_id = hub.get("hub_id", "university_admissions_hub")
+    visited_clean = {clean_url(u) for u in session.visited_links}
+    scored = []
+    for url, entry in session.discovered_links.items():
+        if url in visited_clean:
+            continue
+        score = score_candidate_link(
+            entry.get("label", ""),
+            url,
+            entry.get("region", "content"),
+            hub_id,
+            list(visited_clean),
+        )
+        scored.append((score, entry))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    lines = []
+    for _, c in scored[:limit]:
+        parts = [str(c["id"]), c["label"], c["path"]]
+        if c.get("region", "content") != "content":
+            parts.append(c["region"])
+        if c.get("ctx"):
+            parts.append(f"ctx: {c['ctx']}")
+        lines.append(" | ".join(parts))
+    return "id | label | path\n" + "\n".join(lines) if lines else ""
+
+
+# Builds the Navigator's opening user prompt with live context, initial scan, and links.
+def build_nav_hub_prompt(
+    hub: dict,
+    visited: list,
+    session=None,
+    initial_scan: str | None = None,
+    initial_links: str | None = None,
+) -> str:
     """Build the Navigator's opening user message with live context for the active Hub Mission."""
     found_summary = get_notes_summary(session=session)
     missing_in_hub = get_hub_missing_fields(hub, session=session)
@@ -1572,16 +1733,29 @@ def build_nav_hub_prompt(hub: dict, visited: list, session=None) -> str:
         "\n".join(f"  - {u}" for u in visited[-15:]) if visited else "  (none yet)"
     )
 
-    return (
-        f"Active Research Hub Mission: '{hub['title']}'\n"
-        f"Mission Objective: {hub['discription']}\n"
-        f"Starting URL: {start_url}\n\n"
-        f"## Priority Missing Fields for This Hub:\n{hub_missing_names}\n\n"
-        f"## Other Missing Fields Across Site:\n{other_missing_names}\n\n"
-        f"## Already Found (skip navigating solely for these):\n{found_lines}\n\n"
-        f"## Recently Visited URLs (skip re-scanning these):\n{visited_block}\n\n"
-        "Begin: call `scanAndExtract`, then `get_links`, then `openPage` ? all in this turn."
-    )
+    sections = [
+        f"Active Research Hub Mission: '{hub['title']}'",
+        f"Mission Objective: {hub['discription']}",
+        f"Starting URL: {start_url}",
+        f"## Priority Missing Fields for This Hub:\n{hub_missing_names}",
+        f"## Other Missing Fields Across Site:\n{other_missing_names}",
+        f"## Already Found (skip navigating solely for these):\n{found_lines}",
+        f"## Recently Visited URLs (skip re-scanning these):\n{visited_block}",
+    ]
+    if initial_scan:
+        sections.append(f"## Current Page Extraction Summary:\n{initial_scan}")
+    if initial_links:
+        sections.append(
+            f"## Candidate Links Available Now (pick a link_id and call `openPage`):\n{initial_links}"
+        )
+        sections.append(
+            "Begin: call `openPage` on the best link_id above (or `clickButton` if a tab above is relevant)."
+        )
+    else:
+        sections.append(
+            "Begin: call `openPage` (or `get_links` if no links are shown yet)."
+        )
+    return "\n\n".join(sections)
 
 
 # Fallback prompt builder that delegates to build_nav_hub_prompt with the active session.
@@ -1594,7 +1768,7 @@ def build_nav_user_prompt(active_target, visited, session=None):
 
 EXTRACTOR_MODE_SYSTEM_PROMPT = """You are running in SUDEVA Extractor Mode (information extraction agent for a scholarship and university research system).
 
-Your job is to inspect the current webpage and extract all useful, factual information. You have access to the `save_note`
+Your job is to inspect the current webpage and extract all useful, factual information. You have access to the `save_notes`
 tool, which you must use to record newly discovered information.
 
 Core responsibilities:
@@ -1602,8 +1776,10 @@ Core responsibilities:
 Use these fields `{field_defs}` definitions as the source of truth for which fields can be recorded.
 Do not restrict extraction to the active navigation target. The target tells you what information is especially important, but you must record other useful discoveries too.
 
-2. Record facts using save_note:
-- Use `save_note` according to its actual tool schema: field (string from NOTE_FIELDS) and value (string).
+2. Record facts using save_notes:
+- Use `save_notes` according to its actual tool schema: provide a `notes` list of field/value objects.
+- Make ONE batch call for all supported facts found on this page.
+- For list fields (e.g. `required_documents`, `fields`, `campus_locations`, `accepted_english_proficiency_tests`), combine all items into ONE comma-separated string in a single note object rather than repeating the same field multiple times.
 - Record only information supported by the page.
 - Preserve exact values, conditions, exceptions, currencies, dates, and units whenever available.
 - If a page contains multiple relevant facts, record each supported fact rather than choosing only one.
@@ -1631,10 +1807,13 @@ Do not restrict extraction to the active navigation target. The target tells you
   * `need_blind`: Record 'true' if the institution is need-blind (financial need is not considered in admissions). Record 'false' if it is need-aware or considers financial need. Do not record if financial need policy is not mentioned.
   * `sat_required`: Record 'true' if SAT/ACT scores are mandatory. Record 'false' if the school is test-optional, test-free, test-blind, or does not require SAT scores. Do not record if testing policy is not mentioned.
   * `english_proficiency_required`: Record 'true' if proof of English proficiency (TOEFL, IELTS, DET) is required for admission (e.g. for international students or non-native speakers). Record 'false' if waived, optional, or not required. Do not record if English proficiency testing is not mentioned.
-- `deadline`: Record all specific admission and financial aid deadlines (Early Decision, Early Action, Regular Decision, Financial Aid, etc.) with their respective dates and decision rounds. Always record any additional or newly discovered deadlines even if one deadline was already recorded previously.
+- `minimum_standardized_test_scores`: Record SAT/ACT score ranges or minimums; if test-optional/test-blind without a fixed score cutoff, explicitly record that policy (e.g. "Optional SAT or ACT; superscored").
+- `application_process`: Include step-by-step submission workflows such as self-reported vs official score reporting, portals, interviews, or enrollment verification.
+- `tuition_waiver_threshold`: Include income thresholds, tuition remission rules, or financial aid grant thresholds (e.g. minimum grant/income qualifiers for tuition/access grants).
+- `university_deadlines`: Record all specific admission and financial aid deadlines (Early Decision, Early Action, Regular Decision, Financial Aid, etc.) with their respective dates and decision rounds. Always record any additional or newly discovered deadlines even if one deadline was already recorded previously.
 
 5. Finish correctly:
-After inspecting the page and recording all supported findings with `save_note`, reply with 'done'."""
+After inspecting the page and recording all supported findings with `save_notes`, reply with 'done'."""
 
 
 VERIFIER_MODE_SYSTEM_PROMPT = """You are running in SUDEVA Verifier Mode (data verification agent for a scholarship and university research system).
@@ -1722,6 +1901,9 @@ def start_researching(
         reset_research_session(clear_saved_file=fresh, session=session)
     else:
         load_previous_results(session=session)
+    session.college_name = resolve_college_name(
+        session.college_name, session.start_url, session.notes
+    )
     nav_reasoning = ""
     total_token_used = 0
     active_client = groq_manager.get_client()
@@ -1807,29 +1989,27 @@ def start_researching(
                     session.job_id[:8],
                 )
 
-                if not college_name:
-                    for note in session.notes:
-                        if note.get("field") == "organization" and note.get("value"):
-                            college_name = note["value"]
-                            break
-                if not college_name:
-                    parts = (
-                        urlsplit(session.start_url)
-                        .netloc.lower()
-                        .removeprefix("www.")
-                        .split(".")
-                    )
-                    college_name = parts[0].replace("-", " ").title()
-
-                try:
-                    run_commonapp_fallback(
-                        college_name, playwright_instance=p, session=session
-                    )
-                except Exception as e:
+                if session.college_name:
+                    session.commonapp_attempted_name = session.college_name
+                    try:
+                        run_commonapp_fallback(
+                            session.college_name, playwright_instance=p, session=session
+                        )
+                        resolved_after_preflight = resolve_college_name(
+                            None, session.start_url, session.notes
+                        )
+                        if resolved_after_preflight:
+                            session.commonapp_attempted_name = resolved_after_preflight
+                    except Exception as e:
+                        logger.warning(
+                            "job=%s Common App pre-flight failed (error_type=%s).",
+                            session.job_id[:8],
+                            type(e).__name__,
+                        )
+                else:
                     logger.warning(
-                        "job=%s Common App pre-flight failed (error_type=%s).",
+                        "job=%s skipping Common App pre-flight; no usable college name.",
                         session.job_id[:8],
-                        type(e).__name__,
                     )
 
                 # Refresh next target after Common App pre-flight
@@ -1910,24 +2090,55 @@ def start_researching(
                         },
                     )
 
-                # Reset to university homepage once per Hub mission
-                with timed_stage(session, "browser_navigation"):
-                    page.goto(
-                        session.start_url,
-                        timeout=60000,
-                        wait_until="domcontentloaded",
+                # Pre-load initial scan & scored links for this hub without re-scanning already-scanned landing pages.
+                clean_start = clean_url(session.start_url)
+                if clean_start not in session.scanned_urls:
+                    if clean_url(page.url) != clean_start:
+                        with timed_stage(session, "browser_navigation"):
+                            page.goto(
+                                session.start_url,
+                                timeout=60000,
+                                wait_until="domcontentloaded",
+                            )
+                    try:
+                        reveal_relevant_hidden_content(page, 1, session=session)
+                    except Exception:
+                        pass
+                    initial_scan = scanAndExtract(session=session)
+                    with timed_stage(session, "link_discovery"):
+                        initial_links = get_links(session=session)
+                else:
+                    initial_scan = (
+                        f"Landing page ({safe_url_for_log(session.start_url)}) was already scanned earlier; "
+                        "jumping directly from discovered links below."
                     )
+                    initial_links = _build_discovered_hub_links(hub, session)
+                    if not initial_links:
+                        if clean_url(page.url) != clean_start:
+                            with timed_stage(session, "browser_navigation"):
+                                page.goto(
+                                    session.start_url,
+                                    timeout=60000,
+                                    wait_until="domcontentloaded",
+                                )
+                        with timed_stage(session, "link_discovery"):
+                            initial_links = get_links(session=session)
+
                 message: list = [
                     {"role": "system", "content": NAV_SYSTEM_PROMPT},
                     {
                         "role": "user",
                         "content": build_nav_hub_prompt(
-                            hub, session.visited_links, session=session
+                            hub,
+                            session.visited_links,
+                            session=session,
+                            initial_scan=initial_scan,
+                            initial_links=initial_links,
                         ),
                     },
                 ]
 
-                max_cycles = hub.get("max_cycles", 15)
+                max_cycles = hub.get("max_cycles", 20)
                 hub_cycle = 0
                 no_tool_retries = 0
 
@@ -1957,8 +2168,10 @@ def start_researching(
                     model_event = {}
                     for attempt in range(1, 4):
                         try:
-                            # Prune older get_links from conversation history before calling model
+                            message_count_before_prune = len(message)
+                            input_chars_before_prune = _trace_message_chars(message)
                             message = prune_older_get_links(message, session=session)
+                            input_chars_after_prune = _trace_message_chars(message)
                             logger.debug(
                                 "job=%s navigator request started (hub=%s, cycle=%d, attempt=%d/3).",
                                 session.job_id[:8],
@@ -1978,7 +2191,9 @@ def start_researching(
                                 attempt=attempt,
                                 page_path=urlsplit(page.url).path[:300],
                                 message_count=len(message),
-                                input_chars=_trace_message_chars(message),
+                                input_chars_before_prune=input_chars_before_prune,
+                                input_chars=input_chars_after_prune,
+                                message_count_before_prune=message_count_before_prune,
                             ) as model_event:
                                 with timed_stage(session, "navigator_llm"):
                                     chat_completion = active_client.chat.completions.create(
@@ -2040,9 +2255,9 @@ def start_researching(
                             else:
                                 break
                         except BadRequestError as e:
-                            if error_code(
-                                e
-                            ) == "tool_use_failed" or "tool_use_failed" in str(e):
+                            retry_details = _navigator_bad_request_details(e)
+                            model_event.update(retry_details)
+                            if retry_details["retry_classification"] == "tool_use_failed":
                                 message.append(
                                     {
                                         "role": "user",
@@ -2090,23 +2305,20 @@ def start_researching(
                                     hub["hub_id"],
                                     hub_cycle,
                                 )
-                                system_msgs = [
-                                    m
-                                    for m in message
-                                    if isinstance(m, dict) and m.get("role") == "system"
-                                ]
-                                non_system = [
-                                    m
-                                    for m in message
-                                    if not (
-                                        isinstance(m, dict)
-                                        and m.get("role") == "system"
-                                    )
-                                ]
-                                if len(non_system) > 6:
-                                    non_system = non_system[4:]
-                                    message = system_msgs + non_system
-                                continue
+                                before_compaction = _trace_message_chars(message)
+                                message = prune_older_get_links(
+                                    message, session=session, aggressive=True
+                                )
+                                after_compaction = _trace_message_chars(message)
+                                if after_compaction < before_compaction:
+                                    continue
+                                logger.error(
+                                    "job=%s navigator context could not be safely compacted further (hub=%s, cycle=%d).",
+                                    session.job_id[:8],
+                                    hub["hub_id"],
+                                    hub_cycle,
+                                )
+                                break
                             if "openPage" in str(e) or "get_links" in str(e):
                                 message.append(
                                     {
@@ -2242,31 +2454,29 @@ def start_researching(
 
             # Fallback: If missing fields remain after primary site crawl (universities in extract mode only), enrich via Common App
             missing_fields = get_missing_fields(session=session)  # marked
-            if (
+            resolved_org_name = resolve_college_name(
+                None, session.start_url, session.notes
+            )
+            should_run_post_commonapp = (
                 missing_fields
                 and session.entity_type == "university"
                 and session.mode == "extract"
-            ):
+                and (
+                    session.commonapp_attempted_name is None
+                    or (
+                        resolved_org_name
+                        and resolved_org_name.casefold()
+                        != session.commonapp_attempted_name.casefold()
+                    )
+                )
+            )
+            if should_run_post_commonapp:
+                fallback_name = resolved_org_name or session.college_name
                 logger.info(
                     "job=%s primary crawl finished with %d missing field(s); starting Common App fallback.",
                     session.job_id[:8],
                     len(missing_fields),
                 )
-
-                # Determine college name for search
-                college_name = None
-                for note in session.notes:
-                    if note.get("field") == "organization" and note.get("value"):
-                        college_name = note["value"]
-                        break
-                if not college_name:
-                    parts = (
-                        urlsplit(session.start_url)
-                        .netloc.lower()
-                        .removeprefix("www.")
-                        .split(".")
-                    )
-                    college_name = parts[0].replace("-", " ").title()
 
                 if job_id:
                     update_job_progress(
@@ -2277,15 +2487,21 @@ def start_researching(
                             "total_fields": total_fields,
                         },
                     )
-                try:
-                    run_commonapp_fallback(
-                        college_name, playwright_instance=p, session=session
-                    )
-                except Exception as e:
-                    logger.error(
-                        "job=%s Common App fallback failed (error_type=%s).",
+                if fallback_name:
+                    try:
+                        run_commonapp_fallback(
+                            fallback_name, playwright_instance=p, session=session
+                        )
+                    except Exception as e:
+                        logger.error(
+                            "job=%s Common App fallback failed (error_type=%s).",
+                            session.job_id[:8],
+                            type(e).__name__,
+                        )
+                else:
+                    logger.warning(
+                        "job=%s skipping Common App fallback; no usable college name.",
                         session.job_id[:8],
-                        type(e).__name__,
                     )
             end = time.perf_counter()
             duration_seconds = round(end - start, 3)
