@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -638,6 +639,140 @@ def run_commonapp_fallback(
     else:
         with sync_playwright() as p:
             return _execute_fallback_with_playwright(p, college_name, session=session)
+
+
+# Async version of Common App explore URL resolver using a shared async Playwright tab.
+async def resolve_commonapp_explore_url_async(page, college_name: str) -> str | None:
+    clean_name = re.sub(r"\(.*?\)", "", college_name).strip()
+    clean_name = re.sub(r"\s+-\s+.*$", "", clean_name).strip()
+    logger.debug("Resolving Common App explore profile (async) for %r.", clean_name)
+
+    try:
+        req = page.context.request
+        for slug in get_candidate_slugs(clean_name):
+            cand_url = f"https://www.commonapp.org/explore/{slug}"
+            try:
+                resp = await req.get(cand_url, timeout=5000)
+                if resp.status == 200:
+                    logger.info(
+                        "Common App profile resolved by direct slug (college=%r, profile=%s).",
+                        clean_name,
+                        safe_url_for_log(cand_url),
+                    )
+                    return cand_url
+            except Exception:
+                pass
+    except Exception as e:
+        logger.warning(
+            "Common App direct slug lookup failed (error_type=%s).",
+            type(e).__name__,
+        )
+
+    try:
+        search_query = quote(clean_name)
+        search_url = f"https://www.commonapp.org/search/?q={search_query}"
+        await page.goto(search_url, timeout=30000, wait_until="domcontentloaded")
+        try:
+            await page.locator("a[href*='/explore/']").first.wait_for(timeout=6000)
+        except Exception:
+            pass
+
+        target_lower = clean_name.lower()
+        cards = await page.locator("a[href*='/explore/']").all()
+        for card in cards:
+            href = await card.get_attribute("href")
+            if not href or href in ("/explore/", "/explore"):
+                continue
+            txt = (await card.inner_text()).strip().replace("\n", " ")
+            txt_clean = re.sub(r"\s+", " ", txt).lower()
+            if target_lower in txt_clean or txt_clean.startswith(target_lower):
+                full_url = urljoin("https://www.commonapp.org", href)
+                logger.info(
+                    "Common App catalog match found (profile=%s).",
+                    safe_url_for_log(full_url),
+                )
+                return full_url
+        return None
+    except Exception as e:
+        logger.warning(
+            "Common App catalog search failed (error_type=%s).",
+            type(e).__name__,
+        )
+        return None
+
+
+# Scrapes a public Common App explore profile asynchronously on the provided Playwright tab.
+async def scrape_public_explore_profile_async(
+    page, college_name: str
+) -> tuple[str, str]:
+    profile_url = await resolve_commonapp_explore_url_async(page, college_name)
+    if not profile_url:
+        return "", ""
+
+    try:
+        res = await page.goto(profile_url, timeout=30000, wait_until="domcontentloaded")
+        await page.wait_for_timeout(2000)
+        if not res or res.status != 200:
+            return "", ""
+        title = await page.title()
+        if "not found" in title.lower() or "404" in title:
+            return "", ""
+        try:
+            rm = page.locator("button:has-text('Read more')").first
+            if await rm.is_visible(timeout=1500):
+                await rm.click()
+                await page.wait_for_timeout(800)
+        except Exception:
+            pass
+        body_text = await page.inner_text("body")
+        cleaned = clean_text(body_text)
+        logger.info(
+            "Common App public profile retrieved (characters=%d, url=%s).",
+            len(cleaned),
+            safe_url_for_log(profile_url),
+        )
+        return f"=== COMMON APP PUBLIC PROFILE ({profile_url}) ===\n{cleaned}", profile_url
+    except Exception as e:
+        logger.warning(
+            "Common App public profile scrape failed (error_type=%s).",
+            type(e).__name__,
+        )
+        return "", ""
+
+
+# Runs Common App fallback enrichment asynchronously on a dedicated tab inside the shared Chromium browser.
+async def run_commonapp_fallback_async(
+    college_name: str, page, session=None
+) -> list[dict]:
+    logger.info(
+        "Starting async Common App fallback enrichment (college=%r).",
+        college_name,
+    )
+    missing_start = get_missing_fields(session=session)
+    if not missing_start:
+        return []
+
+    with timed_stage(session, "commonapp_scrape"):
+        scraped_text, source_url = await scrape_public_explore_profile_async(
+            page, college_name.strip()
+        )
+    if not scraped_text or len(scraped_text) < 100:
+        logger.info("No Common App profile data retrieved for %r.", college_name)
+        return []
+
+    with timed_stage(session, "commonapp_extraction"):
+        recovered = await asyncio.to_thread(
+            extract_notes_from_commonapp_text,
+            scraped_text,
+            college_name,
+            source_url,
+            session,
+        )
+    logger.info(
+        "Async Common App fallback finished (fields_recovered=%d).",
+        len(recovered),
+    )
+    return recovered
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 from app_logging import LOGGER_NAMESPACE, safe_url_for_log
 from dotenv import load_dotenv
 from google import genai
-from groq import Groq
+from groq import AsyncGroq, Groq
 
 logger = logging.getLogger(f"{LOGGER_NAMESPACE}.{__name__}")
 
@@ -110,6 +110,14 @@ class GroqKeyManager:
                 return Groq(api_key="missing")
             return Groq(api_key=self.keys[self.current_idx])
 
+    # Returns an AsyncGroq client pinned to a worker's offset in the key pool with max_retries=0 for fast rotation.
+    def get_async_client(self, worker_index: int = 0) -> AsyncGroq:
+        with self._lock:
+            if not self.keys:
+                return AsyncGroq(api_key="missing", max_retries=0)
+            idx = (self.current_idx + worker_index) % len(self.keys)
+            return AsyncGroq(api_key=self.keys[idx], max_retries=0)
+
     # Advances to the next API key in the pool in a thread-safe manner and returns a new client.
     def rotate_to_next_key(self) -> Groq:
         with self._lock:
@@ -124,6 +132,21 @@ class GroqKeyManager:
                 len(self.keys),
             )
             return Groq(api_key=self.keys[self.current_idx])
+
+    # Advances to the next API key in the pool in a thread-safe manner and returns a new AsyncGroq client with max_retries=0.
+    def rotate_to_next_async_key(self) -> AsyncGroq:
+        with self._lock:
+            if not self.keys:
+                return AsyncGroq(api_key="missing", max_retries=0)
+            old_idx = self.current_idx
+            self.current_idx = (self.current_idx + 1) % len(self.keys)
+            logger.debug(
+                "Rotated active AsyncGroq key index from %d to %d (pool size=%d).",
+                old_idx,
+                self.current_idx,
+                len(self.keys),
+            )
+            return AsyncGroq(api_key=self.keys[self.current_idx], max_retries=0)
 
 
 groq_manager = GroqKeyManager()
@@ -923,6 +946,19 @@ def get_verify_tools(entity_type: str = "university") -> list:
     ]
 
 
+class TabWorkerContext:
+    """Holds per-tab Playwright page, hub mission, and UI registries for a parallel tab agent."""
+
+    # Initializes isolated per-tab state while sharing the parent ResearchSession blackboard.
+    def __init__(self, tab_id: str, page=None, current_hub: dict | None = None):
+        self.tab_id = tab_id
+        self.page = page
+        self.current_hub = current_hub
+        self.button_registry: dict = {}
+        self.tool_names: dict = {}
+        self.link_list_info: dict = {}
+
+
 class ResearchSession:
     """Encapsulates all per-request mutable state so concurrent FastAPI requests stay isolated."""
 
@@ -938,6 +974,7 @@ class ResearchSession:
         existing_data: dict | None = None,
         cancel_event: threading.Event | None = None,
     ):
+        self._lock = threading.RLock()
         self.job_id = job_id or str(uuid.uuid4())
         self.cancel_event = cancel_event
         self.start_url = start_url or START_URL
@@ -961,6 +998,7 @@ class ResearchSession:
         self.target_field = self.next_target_field()
         self.current_hub = None
         self.visited_links = []
+        self.claimed_urls = set()
         self.scanned_urls = set()
         self.discovered_links = {}
         self.commonapp_attempted_name = None
@@ -975,27 +1013,70 @@ class ResearchSession:
         self._trace_sequence = 0
         self.page_scan_count = 0
 
+    # Atomically claims a URL before navigation so parallel tab workers do not duplicate crawls.
+    def try_claim_url(self, url: str) -> bool:
+        cleaned = clean_url(url)
+        with self._lock:
+            if cleaned in self.claimed_urls or cleaned in {
+                clean_url(u) for u in self.visited_links
+            }:
+                return False
+            self.claimed_urls.add(cleaned)
+            self.visited_links.append(url)
+            return True
+
+    # Marks a cleaned URL as scanned in a thread-safe manner.
+    def mark_url_scanned(self, url: str) -> None:
+        cleaned = clean_url(url)
+        with self._lock:
+            self.scanned_urls.add(cleaned)
+
+    # Removes a cleaned URL from scanned_urls (e.g., after clicking an interactive accordion/tab).
+    def unmark_url_scanned(self, url: str) -> None:
+        cleaned = clean_url(url)
+        with self._lock:
+            self.scanned_urls.discard(cleaned)
+
+    # Returns True if the cleaned URL has already been scanned in this session.
+    def is_url_scanned(self, url: str) -> bool:
+        cleaned = clean_url(url)
+        with self._lock:
+            return cleaned in self.scanned_urls
+
+    # Increments and returns the next 1-based page scan counter in a thread-safe manner.
+    def next_scan_number(self) -> int:
+        with self._lock:
+            self.page_scan_count += 1
+            return self.page_scan_count
+
+    # Appends a scraped page snapshot to page_history in a thread-safe manner.
+    def record_page_history(self, kept: str, dropped: str) -> None:
+        with self._lock:
+            self.page_history.append({"kept": kept, "droped": dropped})
+
     # Aggregates a completed stage duration without mixing data between jobs.
     def record_stage_timing(self, stage: str, duration_seconds: float) -> None:
-        timing = self.stage_timings.setdefault(
-            stage,
-            {"count": 0, "total_seconds": 0.0, "max_seconds": 0.0},
-        )
-        timing["count"] = int(timing["count"]) + 1
-        timing["total_seconds"] = float(timing["total_seconds"]) + max(
-            duration_seconds, 0.0
-        )
-        timing["max_seconds"] = max(
-            float(timing["max_seconds"]), max(duration_seconds, 0.0)
-        )
+        with self._lock:
+            timing = self.stage_timings.setdefault(
+                stage,
+                {"count": 0, "total_seconds": 0.0, "max_seconds": 0.0},
+            )
+            timing["count"] = int(timing["count"]) + 1
+            timing["total_seconds"] = float(timing["total_seconds"]) + max(
+                duration_seconds, 0.0
+            )
+            timing["max_seconds"] = max(
+                float(timing["max_seconds"]), max(duration_seconds, 0.0)
+            )
 
     # Assigns a stable per-job sequence number and timestamp to a trace event.
     def record_trace_event(self, event: dict) -> int:
-        self._trace_sequence += 1
-        event["sequence"] = self._trace_sequence
-        event["recorded_at"] = datetime.now(timezone.utc).isoformat()
-        self.trace_events.append(event)
-        return self._trace_sequence
+        with self._lock:
+            self._trace_sequence += 1
+            event["sequence"] = self._trace_sequence
+            event["recorded_at"] = datetime.now(timezone.utc).isoformat()
+            self.trace_events.append(event)
+            return self._trace_sequence
 
     # Rebuilds target_manager and priority_fields from the active entity_type schema.
     def _rebuild_targets(self) -> None:
@@ -1067,41 +1148,47 @@ class ResearchSession:
 
     # Registers a URL in this session's link registry and returns its integer ID.
     def register_url(self, url: str) -> int:
-        if url not in self.url_to_id:
-            new_id = len(self.url_to_id) + 1
-            self.url_to_id[url] = new_id
-            self.link_registry[new_id] = url
-        return self.url_to_id[url]
+        with self._lock:
+            if url not in self.url_to_id:
+                new_id = len(self.url_to_id) + 1
+                self.url_to_id[url] = new_id
+                self.link_registry[new_id] = url
+            return self.url_to_id[url]
 
     # Counts how many target fields in this session still have status 'unknown'.
     def targets_unchecked(self) -> int:
-        return sum(1 for t in self.target_manager if t["status"] == "unknown")
+        with self._lock:
+            return sum(1 for t in self.target_manager if t["status"] == "unknown")
 
     # Returns the next unchecked target field dictionary in this session, or None.
     def next_target_field(self):
-        for selected_target in self.target_manager:
-            if selected_target["status"] == "unknown":
-                return selected_target
-        return None
+        with self._lock:
+            for selected_target in self.target_manager:
+                if selected_target["status"] == "unknown":
+                    return selected_target
+            return None
 
     # Returns a mapping of field name to latest recorded value for this session.
     def get_notes_summary(self) -> dict:
-        return {note["field"]: note["value"] for note in self.notes}
+        with self._lock:
+            return {note["field"]: note["value"] for note in list(self.notes)}
 
     # Returns all target field dicts in this session that are still 'unknown'.
     def get_missing_fields(self) -> list:
-        return [t for t in self.target_manager if t["status"] == "unknown"]
+        with self._lock:
+            return [copy.copy(t) for t in self.target_manager if t["status"] == "unknown"]
 
     # Returns target field names in the given hub that are not yet 'found' in this session.
     def get_hub_missing_fields(self, hub: dict) -> list[str]:
-        return [
-            f
-            for f in hub["target_fields"]
-            if any(
-                t["target"] == f and t["status"] != "found"
-                for t in self.target_manager
-            )
-        ]
+        with self._lock:
+            return [
+                f
+                for f in hub["target_fields"]
+                if any(
+                    t["target"] == f and t["status"] != "found"
+                    for t in self.target_manager
+                )
+            ]
 
     # Checks if all target fields in the specified hub are 'found' in this session.
     def is_hub_completed(self, hub: dict) -> bool:
@@ -1157,13 +1244,14 @@ class ResearchSession:
         if norm_status == "needs_update":
             entry["replacement_value"] = replacement_value
 
-        existing_entry = self.verifications.get(field)
-        if existing_entry is None or conf >= existing_entry.get("confidence", 0):
-            self.verifications[field] = entry
+        with self._lock:
+            existing_entry = self.verifications.get(field)
+            if existing_entry is None or conf >= existing_entry.get("confidence", 0):
+                self.verifications[field] = entry
 
-        for t in self.target_manager:
-            if t["target"] == field:
-                t["status"] = "found"
+            for t in self.target_manager:
+                if t["target"] == field:
+                    t["status"] = "found"
 
         logger.info(
             "job=%s verification recorded: field=%s status=%s confidence=%d%%",
@@ -1830,22 +1918,30 @@ def save_note(field, value, page=None, session=None):
     }
     active_notes = session.notes if session is not None else notes
     active_tm = session.target_manager if session is not None else target_manager
-    active_notes.append(note_entery)
-    for t in active_tm:
-        if t["target"] == field:
-            t["status"] = "found"
     if session is not None:
-        if session.target_field and session.target_field.get("target") == field:
-            session.target_field["status"] = "found"
-    elif target_field and target_field.get("target") == field:
-        target_field["status"] = "found"
+        with session._lock:
+            active_notes.append(note_entery)
+            for t in active_tm:
+                if t["target"] == field:
+                    t["status"] = "found"
+            if session.target_field and session.target_field.get("target") == field:
+                session.target_field["status"] = "found"
+            notes_len = len(active_notes)
+    else:
+        active_notes.append(note_entery)
+        for t in active_tm:
+            if t["target"] == field:
+                t["status"] = "found"
+        if target_field and target_field.get("target") == field:
+            target_field["status"] = "found"
+        notes_len = len(active_notes)
 
     logger.info(
         "job=%s note recorded: field=%s",
         session.job_id[:8] if session is not None else "standalone",
         field,
     )
-    return f"saved ({len(active_notes)} notes)"  # short confirmation only, not the facts
+    return f"saved ({notes_len} notes)"  # short confirmation only, not the facts
 
 
 def save_notes(notes, page=None, session=None):
