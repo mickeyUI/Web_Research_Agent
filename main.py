@@ -21,6 +21,7 @@ from app_logging import (
 
 configure_application_logging()
 
+from browserbase_utils import browserbase_manager
 from db import (
     cancel_job,
     create_job,
@@ -102,6 +103,11 @@ class VerifyRequest(BaseModel):
 # Queues an asynchronous extraction job in SQLite and returns its job_id immediately.
 @app.post("/research", status_code=202)
 async def research_endpoint(payload: ResearchRequest):
+    if browserbase_manager.is_unavailable():
+        raise HTTPException(
+            status_code=503,
+            detail="Research service is temporarily unavailable. Please try again later.",
+        )
     job_id = str(uuid.uuid4())
     college_name = normalize_college_name(payload.college_name)
     job = create_job(
@@ -131,6 +137,11 @@ async def research_endpoint(payload: ResearchRequest):
 # Queues an asynchronous verification job against existing database/contribution values.
 @app.post("/verify", status_code=202)
 async def verify_endpoint(payload: VerifyRequest):
+    if browserbase_manager.is_unavailable():
+        raise HTTPException(
+            status_code=503,
+            detail="Research service is temporarily unavailable. Please try again later.",
+        )
     job_id = str(uuid.uuid4())
     college_name = normalize_college_name(payload.college_name)
     job = create_job(

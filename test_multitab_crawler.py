@@ -1,9 +1,12 @@
 import asyncio
+import os
+import sys
 import threading
 import unittest
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import browserbase_utils
 import playwright_tools
 from helper_functions import ResearchSession, TabWorkerContext
 
@@ -215,6 +218,134 @@ class MultiTabCrawlerTests(unittest.TestCase):
         self.assertEqual(len(closed_pages), len(created_pages) - 1)
         mock_commonapp.assert_awaited()
         mock_complete.assert_called_once()
+
+    # Verifies BrowserbaseKeyManager discovers BROWSERBASE_API_KEY* env vars, rotates round-robin, and fails over on error.
+    def test_browserbase_key_manager_rotation_and_failover(self):
+        env_patch = {
+            "BROWSERBASE_API_KEY": "bb-key-1",
+            "BROWSERBASE_API_KEY2": "bb-key-2",
+            "BROWSERBASE_API_KEY_DUP": "bb-key-1",
+        }
+        used_keys = []
+
+        class _FakeSessions:
+            # Initializes a fake Browserbase sessions resource for one API key.
+            def __init__(self, api_key):
+                self.api_key = api_key
+
+            # Simulates session creation, failing on bb-key-1 during failover testing.
+            def create(self, api_timeout=3600):
+                used_keys.append(self.api_key)
+                if fail_on_first["active"] and self.api_key == "bb-key-1":
+                    raise RuntimeError("429 Too Many Requests")
+                return SimpleNamespace(id=f"sess-{self.api_key}", connect_url="wss://fake")
+
+        class _FakeBrowserbase:
+            # Initializes a fake Browserbase client storing the passed API key.
+            def __init__(self, api_key):
+                self.sessions = _FakeSessions(api_key)
+
+        fake_mod = ModuleType("browserbase")
+        fake_mod.Browserbase = _FakeBrowserbase
+        fail_on_first = {"active": False}
+
+        with (
+            patch.dict(os.environ, env_patch, clear=True),
+            patch.dict(sys.modules, {"browserbase": fake_mod}),
+        ):
+            mgr = browserbase_utils.BrowserbaseKeyManager()
+            self.assertEqual(mgr.keys[:2], ["bb-key-1", "bb-key-2"])
+            self.assertEqual(mgr.keys.count("bb-key-1"), 1)
+
+            # Round-robin across two calls
+            s1 = mgr.create_session_with_rotation()
+            s2 = mgr.create_session_with_rotation()
+            self.assertEqual(s1.id, "sess-bb-key-1")
+            self.assertEqual(s2.id, "sess-bb-key-2")
+
+            # Failover when bb-key-1 fails
+            used_keys.clear()
+            fail_on_first["active"] = True
+            s3 = mgr.create_session_with_rotation()
+            self.assertEqual(s3.id, "sess-bb-key-2")
+            self.assertEqual(used_keys, ["bb-key-1", "bb-key-2"])
+
+    # Verifies CDP connect failures rotate keys, exhaustion raises BrowserServiceUnavailableError, and cooldown returns 503.
+    def test_browserbase_cdp_rotation_exhaustion_and_503(self):
+        env_patch = {
+            "BROWSERBASE_API_KEY": "bb-key-1",
+            "BROWSERBASE_API_KEY2": "bb-key-2",
+        }
+        timeouts = []
+
+        class _FakeSessions:
+            # Initializes a fake Browserbase sessions resource.
+            def __init__(self, api_key):
+                self.api_key = api_key
+
+            # Records api_timeout and returns a fake session for CDP connection.
+            def create(self, api_timeout=540):
+                timeouts.append(api_timeout)
+                return SimpleNamespace(
+                    id=f"sess-{self.api_key}",
+                    connect_url=f"wss://{self.api_key}",
+                )
+
+        class _FakeBrowserbase:
+            # Initializes a fake Browserbase client.
+            def __init__(self, api_key):
+                self.sessions = _FakeSessions(api_key)
+
+        fake_mod = ModuleType("browserbase")
+        fake_mod.Browserbase = _FakeBrowserbase
+
+        mock_page = MagicMock()
+        mock_context = MagicMock()
+        mock_context.pages = [mock_page]
+        mock_browser = MagicMock()
+        mock_browser.contexts = [mock_context]
+
+        cdp_calls = []
+
+        # Fails CDP handshake on the first URL and succeeds on the second.
+        async def _connect_cdp(url):
+            cdp_calls.append(url)
+            if len(cdp_calls) == 1:
+                raise RuntimeError("CDP handshake failed")
+            return mock_browser
+
+        mock_pw = MagicMock()
+        mock_pw.chromium.connect_over_cdp = AsyncMock(side_effect=_connect_cdp)
+
+        with (
+            patch.dict(os.environ, env_patch, clear=True),
+            patch.dict(sys.modules, {"browserbase": fake_mod}),
+        ):
+            browserbase_utils.browserbase_manager.reload_keys()
+            browser, context, page = asyncio.run(
+                browserbase_utils.start_browser_async(mock_pw)
+            )
+            self.assertIs(browser, mock_browser)
+            self.assertEqual(timeouts, [540, 540])
+            self.assertEqual(len(cdp_calls), 2)
+            self.assertFalse(browserbase_utils.browserbase_manager.is_unavailable())
+
+            # Now fail all CDP connections to trigger exhaustion + cooldown
+            mock_pw.chromium.connect_over_cdp = AsyncMock(
+                side_effect=RuntimeError("Quota exhausted")
+            )
+            with self.assertRaises(browserbase_utils.BrowserServiceUnavailableError):
+                asyncio.run(browserbase_utils.start_browser_async(mock_pw))
+            self.assertTrue(browserbase_utils.browserbase_manager.is_unavailable())
+
+            # Verify /research returns 503 during cooldown
+            from fastapi.testclient import TestClient
+            import main
+
+            client = TestClient(main.app)
+            resp = client.post("/research", json={"url": "https://example.edu/"})
+            self.assertEqual(resp.status_code, 503)
+            browserbase_utils.browserbase_manager.clear_unavailable()
 
 
 if __name__ == "__main__":

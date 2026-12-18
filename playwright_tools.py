@@ -16,7 +16,7 @@ from groq import APIConnectionError, BadRequestError, RateLimitError
 from playwright.async_api import async_playwright
 from playwright.sync_api import sync_playwright
 
-from browserbase_utils import start_browser_async
+from browserbase_utils import BrowserServiceUnavailableError, start_browser_async
 from commonapp_fallback import run_commonapp_fallback, run_commonapp_fallback_async
 from db import (
     cancel_job,
@@ -3259,6 +3259,22 @@ async def _start_researching_async(
                 trace_events=session.trace_events,
             )
         return None
+    except BrowserServiceUnavailableError as e:
+        logger.error(
+            "job=%s research service unavailable (error_type=%s).",
+            (session.job_id or "local")[:8],
+            type(e).__name__,
+        )
+        if job_id:
+            fail_job(
+                job_id,
+                f"SERVICE_UNAVAILABLE: {e}",
+                execution_duration_seconds=round(time.perf_counter() - start, 3),
+                total_tokens=total_token_used,
+                stage_timings=session.stage_timings,
+                trace_events=session.trace_events,
+            )
+        raise
     except Exception as e:
         logger.error(
             "job=%s research failed (error_type=%s).",
