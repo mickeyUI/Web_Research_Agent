@@ -1,8 +1,6 @@
 import asyncio
-import sqlite3
-import tempfile
 import unittest
-from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from db import (
@@ -18,6 +16,127 @@ from fastapi import HTTPException
 from helper_functions import ResearchSession, timed_stage, trace_event
 from main import get_research_job_trace
 from playwright_tools import _trace_argument_summary
+
+
+# In-memory query builder simulating Supabase PostgREST table operations for unit tests.
+class _FakeTableQuery:
+    # Initializes query state against an in-memory table list and conflict key configuration.
+    def __init__(self, rows: list[dict], conflict_keys: tuple[str, ...]):
+        self._rows = rows
+        self._conflict_keys = conflict_keys
+        self._op: str | None = None
+        self._payload = None
+        self._filters: list = []
+        self._order_col: str | None = None
+        self._order_desc = False
+        self._limit: int | None = None
+
+    # Marks the query as a SELECT operation.
+    def select(self, *_args):
+        self._op = "select"
+        return self
+
+    # Marks the query as an INSERT operation with the given row or list of rows.
+    def insert(self, payload):
+        self._op = "insert"
+        self._payload = payload
+        return self
+
+    # Marks the query as an UPSERT operation with the given row or list of rows.
+    def upsert(self, payload, **_kwargs):
+        self._op = "upsert"
+        self._payload = payload
+        return self
+
+    # Marks the query as an UPDATE operation with the given column updates.
+    def update(self, payload):
+        self._op = "update"
+        self._payload = payload
+        return self
+
+    # Adds an equality filter on a column.
+    def eq(self, col: str, val):
+        self._filters.append(lambda r: r.get(col) == val)
+        return self
+
+    # Adds an inequality filter on a column.
+    def neq(self, col: str, val):
+        self._filters.append(lambda r: r.get(col) != val)
+        return self
+
+    # Adds an IN filter on a column.
+    def in_(self, col: str, vals):
+        self._filters.append(lambda r: r.get(col) in vals)
+        return self
+
+    # Adds an ordering clause for SELECT results.
+    def order(self, col: str, desc: bool = False):
+        self._order_col = col
+        self._order_desc = desc
+        return self
+
+    # Limits the number of returned SELECT rows.
+    def limit(self, n: int):
+        self._limit = n
+        return self
+
+    # Executes the configured in-memory operation and returns a SimpleNamespace(data=...).
+    def execute(self):
+        if self._op == "insert":
+            items = self._payload if isinstance(self._payload, list) else [self._payload]
+            for item in items:
+                self._rows.append(dict(item))
+            return SimpleNamespace(data=items)
+
+        if self._op == "upsert":
+            items = self._payload if isinstance(self._payload, list) else [self._payload]
+            for item in items:
+                match = next(
+                    (
+                        row
+                        for row in self._rows
+                        if all(row.get(k) == item.get(k) for k in self._conflict_keys)
+                    ),
+                    None,
+                )
+                if match is not None:
+                    match.update(item)
+                else:
+                    self._rows.append(dict(item))
+            return SimpleNamespace(data=items)
+
+        if self._op == "update":
+            updated = []
+            for row in self._rows:
+                if all(f(row) for f in self._filters):
+                    row.update(self._payload)
+                    updated.append(dict(row))
+            return SimpleNamespace(data=updated)
+
+        matched = [dict(r) for r in self._rows if all(f(r) for f in self._filters)]
+        if self._order_col is not None:
+            matched.sort(key=lambda r: r.get(self._order_col), reverse=self._order_desc)
+        if self._limit is not None:
+            matched = matched[: self._limit]
+        return SimpleNamespace(data=matched)
+
+
+# In-memory Supabase client stub storing research_jobs and research_job_events tables.
+class _FakeSupabaseClient:
+    # Initializes empty in-memory tables for jobs and trace events.
+    def __init__(self):
+        self.tables: dict[str, list[dict]] = {
+            "research_jobs": [],
+            "research_job_events": [],
+        }
+        self._conflict_keys = {
+            "research_jobs": ("job_id",),
+            "research_job_events": ("job_id", "event_index"),
+        }
+
+    # Returns a query builder bound to the requested in-memory table.
+    def table(self, name: str) -> _FakeTableQuery:
+        return _FakeTableQuery(self.tables[name], self._conflict_keys[name])
 
 
 class StageTimingTests(unittest.TestCase):
@@ -36,6 +155,7 @@ class StageTimingTests(unittest.TestCase):
         self.assertGreaterEqual(timing["total_seconds"], 0)
         self.assertGreaterEqual(timing["max_seconds"], 0)
 
+    # Verifies stage_timings persist through complete_job and are returned by get_job.
     def test_stage_timings_persist_and_return_with_job(self):
         timings = {
             "browser_navigation": {
@@ -44,23 +164,23 @@ class StageTimingTests(unittest.TestCase):
                 "max_seconds": 0.9,
             }
         }
+        fake_client = _FakeSupabaseClient()
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            db_path = Path(temp_dir) / "jobs.db"
-            init_db(db_path)
-            create_job("timed-job", db_path=db_path)
+        with patch("db._get_supabase", return_value=fake_client):
+            init_db()
+            create_job("timed-job")
             complete_job(
                 "timed-job",
                 {},
-                db_path=db_path,
                 stage_timings=timings,
             )
 
-            job = get_job("timed-job", db_path=db_path)
+            job = get_job("timed-job")
 
         self.assertIsNotNone(job)
         self.assertEqual(job["stage_timings"], timings)
 
+    # Verifies stage_timings persist for both failed and cancelled jobs.
     def test_stage_timings_persist_for_failed_and_cancelled_jobs(self):
         timings = {
             "retry_wait": {
@@ -69,70 +189,36 @@ class StageTimingTests(unittest.TestCase):
                 "max_seconds": 2.0,
             }
         }
+        fake_client = _FakeSupabaseClient()
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            db_path = Path(temp_dir) / "jobs.db"
-            init_db(db_path)
-            create_job("failed-job", db_path=db_path)
-            create_job("cancelled-job", db_path=db_path)
+        with patch("db._get_supabase", return_value=fake_client):
+            init_db()
+            create_job("failed-job")
+            create_job("cancelled-job")
             fail_job(
                 "failed-job",
                 "test failure",
-                db_path=db_path,
                 stage_timings=timings,
             )
             cancel_job(
                 "cancelled-job",
-                db_path=db_path,
                 stage_timings=timings,
             )
 
-            failed_job = get_job("failed-job", db_path=db_path)
-            cancelled_job = get_job("cancelled-job", db_path=db_path)
+            failed_job = get_job("failed-job")
+            cancelled_job = get_job("cancelled-job")
 
         self.assertIsNotNone(failed_job)
         self.assertIsNotNone(cancelled_job)
         self.assertEqual(failed_job["stage_timings"], timings)
         self.assertEqual(cancelled_job["stage_timings"], timings)
 
-    def test_init_db_migrates_existing_jobs_table(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            db_path = Path(temp_dir) / "legacy-jobs.db"
-            connection = sqlite3.connect(db_path)
-            try:
-                connection.execute(
-                    """
-                    CREATE TABLE research_jobs (
-                        job_id TEXT PRIMARY KEY,
-                        target_url TEXT,
-                        college_name TEXT,
-                        status TEXT NOT NULL,
-                        progress_json TEXT,
-                        result_json TEXT,
-                        error TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    );
-                    """
-                )
-                connection.commit()
-            finally:
-                connection.close()
-
-            init_db(db_path)
-
-            connection = sqlite3.connect(db_path)
-            try:
-                columns = {
-                    row[1]
-                    for row in connection.execute(
-                        "PRAGMA table_info(research_jobs);"
-                    )
-                }
-            finally:
-                connection.close()
-
-        self.assertIn("stage_timings_json", columns)
+    # Verifies init_db initializes and validates the Supabase client connection.
+    def test_init_db_validates_supabase_client(self):
+        fake_client = _FakeSupabaseClient()
+        with patch("db._get_supabase", return_value=fake_client) as mock_get:
+            init_db()
+        mock_get.assert_called_once()
 
 
 class JobTraceTests(unittest.TestCase):
@@ -196,33 +282,30 @@ class JobTraceTests(unittest.TestCase):
         ):
             pass
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            db_path = Path(temp_dir) / "trace-jobs.db"
-            init_db(db_path)
-            create_job("completed-trace", db_path=db_path)
-            create_job("failed-trace", db_path=db_path)
-            create_job("cancelled-trace", db_path=db_path)
+        fake_client = _FakeSupabaseClient()
+        with patch("db._get_supabase", return_value=fake_client):
+            init_db()
+            create_job("completed-trace")
+            create_job("failed-trace")
+            create_job("cancelled-trace")
             complete_job(
                 "completed-trace",
                 {},
-                db_path=db_path,
                 trace_events=session.trace_events,
             )
             fail_job(
                 "failed-trace",
                 "test failure",
-                db_path=db_path,
                 trace_events=session.trace_events,
             )
             cancel_job(
                 "cancelled-trace",
-                db_path=db_path,
                 trace_events=session.trace_events,
             )
 
-            completed = get_job_events("completed-trace", db_path=db_path)
-            failed = get_job_events("failed-trace", db_path=db_path)
-            cancelled = get_job_events("cancelled-trace", db_path=db_path)
+            completed = get_job_events("completed-trace")
+            failed = get_job_events("failed-trace")
+            cancelled = get_job_events("cancelled-trace")
 
         self.assertEqual([event["sequence"] for event in completed], [1, 2])
         self.assertEqual(completed[1]["parent_sequence"], completed[0]["sequence"])

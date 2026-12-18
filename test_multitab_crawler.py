@@ -347,6 +347,23 @@ class MultiTabCrawlerTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 503)
             browserbase_utils.browserbase_manager.clear_unavailable()
 
+    # Verifies /health returns 503 while initializing and 200 when ready, while /live always returns 200.
+    def test_health_and_live_endpoints(self):
+        from fastapi.testclient import TestClient
+        import main
+
+        main.app.state.ready = False
+        unstarted_client = TestClient(main.app)
+        self.assertEqual(unstarted_client.get("/live").status_code, 200)
+        resp_not_ready = unstarted_client.get("/health")
+        self.assertEqual(resp_not_ready.status_code, 503)
+        self.assertEqual(resp_not_ready.json(), {"status": "initializing"})
+
+        with TestClient(main.app) as started_client:
+            resp_ready = started_client.get("/health")
+            self.assertEqual(resp_ready.status_code, 200)
+            self.assertEqual(resp_ready.json(), {"status": "ok"})
+
 
 if __name__ == "__main__":
     unittest.main()

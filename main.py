@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app_logging import (
@@ -67,17 +67,23 @@ def _submit_job(job_id: str, **kwargs) -> None:
 # Initializes SQLite job storage on startup and cleanly shuts down the worker pool on exit.
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.ready = False
     init_db()
     mark_stale_jobs_failed()
-    yield
-    executor.shutdown(wait=False)
+    app.state.ready = True
+    try:
+        yield
+    finally:
+        app.state.ready = False
+        executor.shutdown(wait=False)
 
 
 app = FastAPI(title="SUDEVA - Scholarship & University Data Extraction and Verification Agent", lifespan=lifespan)
+app.state.ready = False
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:3000", "https://unigress.vercel.app"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -267,3 +273,17 @@ async def get_research_job_trace(job_id: str):
     if get_job(job_id) is None:
         raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
     return {"job_id": job_id, "events": get_job_events(job_id)}
+
+
+# Lightweight liveness endpoint for platform deploy checks during startup.
+@app.get("/live")
+async def live_endpoint():
+    return {"status": "alive"}
+
+
+# Fast non-blocking readiness endpoint polled by the frontend before showing the research form.
+@app.get("/health")
+async def health_endpoint():
+    if not getattr(app.state, "ready", False):
+        return JSONResponse(status_code=503, content={"status": "initializing"})
+    return {"status": "ok"}
