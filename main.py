@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import threading
 import time
 import uuid
@@ -12,9 +13,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from db import cancel_job, create_job, get_job, init_db, mark_stale_jobs_failed
-from helper_functions import previous_result
+from app_logging import (
+    LOGGER_NAMESPACE,
+    configure_application_logging,
+    safe_url_for_log,
+)
+
+configure_application_logging()
+
+from db import (
+    cancel_job,
+    create_job,
+    get_job,
+    get_job_events,
+    init_db,
+    mark_stale_jobs_failed,
+)
+from helper_functions import normalize_college_name, previous_result
 from playwright_tools import start_researching
+
+logger = logging.getLogger(f"{LOGGER_NAMESPACE}.{__name__}")
 
 executor = ThreadPoolExecutor(max_workers=3)
 ACTIVE_JOBS: dict[str, dict] = {}
@@ -85,21 +103,27 @@ class VerifyRequest(BaseModel):
 @app.post("/research", status_code=202)
 async def research_endpoint(payload: ResearchRequest):
     job_id = str(uuid.uuid4())
+    college_name = normalize_college_name(payload.college_name)
     job = create_job(
         job_id=job_id,
         target_url=payload.url,
-        college_name=payload.college_name,
+        college_name=college_name,
         mode="extract",
         entity_type=payload.entity_type,
     )
     _submit_job(
         job_id=job_id,
         target_url=payload.url,
-        college_name=payload.college_name,
+        college_name=college_name,
         fresh=payload.fresh,
         mode="extract",
         entity_type=payload.entity_type,
         priority_fields=payload.priority_fields,
+    )
+    logger.info(
+        "job=%s queued (mode=extract, target=%s).",
+        job_id[:8],
+        safe_url_for_log(payload.url),
     )
     return job
 
@@ -108,22 +132,28 @@ async def research_endpoint(payload: ResearchRequest):
 @app.post("/verify", status_code=202)
 async def verify_endpoint(payload: VerifyRequest):
     job_id = str(uuid.uuid4())
+    college_name = normalize_college_name(payload.college_name)
     job = create_job(
         job_id=job_id,
         target_url=payload.url,
-        college_name=payload.college_name,
+        college_name=college_name,
         mode="verify",
         entity_type=payload.entity_type,
     )
     _submit_job(
         job_id=job_id,
         target_url=payload.url,
-        college_name=payload.college_name,
+        college_name=college_name,
         fresh=True,
         mode="verify",
         entity_type=payload.entity_type,
         priority_fields=payload.fields_to_verify,
         existing_data=payload.existing_data,
+    )
+    logger.info(
+        "job=%s queued (mode=verify, target=%s).",
+        job_id[:8],
+        safe_url_for_log(payload.url),
     )
     return job
 
@@ -148,6 +178,7 @@ async def cancel_endpoint(job_id: str):
             future.cancel()
 
     updated = cancel_job(job_id)
+    logger.info("job=%s cancellation requested.", job_id[:8])
     return updated or {"job_id": job_id, "status": "cancelled"}
 
 
@@ -217,3 +248,11 @@ async def get_previous_result(job_id: str | None = None):
         return previous_result(job_id=job_id)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.get("/job_trace")
+async def get_research_job_trace(job_id: str):
+    """Return sanitized model and tool traces without prompt or page contents."""
+    if get_job(job_id) is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    return {"job_id": job_id, "events": get_job_events(job_id)}

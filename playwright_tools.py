@@ -1,22 +1,34 @@
+import asyncio
 import json
+import logging
 import os
+import re
 import sys
 import threading
 import time
 from urllib.parse import urljoin, urlsplit
 
+from app_logging import LOGGER_NAMESPACE, safe_url_for_log
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors
 from groq import APIConnectionError, BadRequestError, RateLimitError
+from playwright.async_api import async_playwright
 from playwright.sync_api import sync_playwright
 
-from browserbase_utils import start_browser_page
-from commonapp_fallback import run_commonapp_fallback
-from db import cancel_job, complete_job, fail_job, update_job_progress, update_job_status
+from browserbase_utils import start_browser_async
+from commonapp_fallback import run_commonapp_fallback, run_commonapp_fallback_async
+from db import (
+    cancel_job,
+    complete_job,
+    fail_job,
+    update_job_progress,
+    update_job_status,
+)
 from helper_functions import (
     UNIVERSITY_HUBS,
     ResearchSession,
+    TabWorkerContext,
     ask_llm_for_relevant_controls,
     call_user,
     clean_text,
@@ -39,15 +51,22 @@ from helper_functions import (
     notes,
     reset_research_session,
     save_note,
+    save_notes,
     save_results,
+    resolve_college_name,
+    select_obvious_controls,
     short_path,
     target_manager,
+    trace_event,
+    timed_stage,
     targets_unchecked,
     verify_tools,
 )
 from helper_functions import (
     set_target_url as set_helper_target_url,
 )
+
+logger = logging.getLogger(f"{LOGGER_NAMESPACE}.{__name__}")
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -130,39 +149,60 @@ BROWSER_SEMAPHORE = threading.Semaphore(2)
 client = groq_manager.get_client()
 
 
-# Prunes older get_links tool outputs from conversation history using the active session's metadata.
-def prune_older_get_links(messages: list, session=None) -> list:
-    """
-    Scans conversation history and keeps only the MOST RECENT get_links tool result in full.
-    Replaces older get_links tool outputs with a short placeholder so the context window
-    and daily token usage do not snowball across cycles.
-    """
-    active_tool_names = session.tool_names if session is not None else tool_names
-    active_link_info = session.link_list_info if session is not None else link_list_info
-    get_links_indices = []
+# Compacts stale navigator tool results while retaining their call/result protocol.
+def prune_older_get_links(
+    messages: list, session=None, aggressive: bool = False, tab=None
+) -> list:
+    """Compact stale tool results without breaking their assistant-call/result pairing."""
+    if tab is not None:
+        active_tool_names = tab.tool_names
+        active_link_info = tab.link_list_info
+    else:
+        active_tool_names = session.tool_names if session is not None else tool_names
+        active_link_info = session.link_list_info if session is not None else link_list_info
+    tool_indices = {}
     for idx, msg in enumerate(messages):
         if isinstance(msg, dict) and msg.get("role") == "tool":
             call_id = msg.get("tool_call_id", "")
             fn_name = active_tool_names.get(call_id, "")
             content = str(msg.get("content", ""))
-            if fn_name == "get_links" or content.startswith("[get_links]"):
-                get_links_indices.append(idx)
+            if content.startswith("[get_links]"):
+                fn_name = "get_links"
+            if fn_name in {"get_links", "scanAndExtract", "openPage", "clickButton"}:
+                tool_indices.setdefault(fn_name, []).append(idx)
 
-    if len(get_links_indices) > 1:
-        for idx in get_links_indices[:-1]:
+    keep_counts = {"get_links": 1, "scanAndExtract": 1, "openPage": 1}
+    if not aggressive:
+        keep_counts.update({"clickButton": 2})
+
+    for fn_name, indices in tool_indices.items():
+        keep_count = keep_counts.get(fn_name, 1)
+        if len(indices) <= keep_count:
+            continue
+        for idx in indices[:-keep_count]:
             msg = messages[idx]
             call_id = msg.get("tool_call_id", "")
-            info = active_link_info.get(call_id, {})
-            path = info.get("path", "previous page")
-            count = info.get("count", "multiple")
-            stub = f"(Older link list from {path}: {count} links omitted to conserve tokens.)"
-            if not str(msg.get("content", "")).startswith("(Older link list"):
+            content = str(msg.get("content", ""))
+            if fn_name == "get_links":
+                info = active_link_info.get(call_id, {})
+                path = info.get("path", "previous page")
+                count = info.get("count", "multiple")
+                stub = f"(Older link list from {path}: {count} links omitted to conserve tokens.)"
+            elif fn_name == "scanAndExtract":
+                stub = "(Older extraction result omitted; saved notes remain in the session.)"
+            elif fn_name == "openPage":
+                stub = "(Earlier navigation result omitted; call/result pairing is preserved.)"
+            else:
+                stub = "(Earlier content-control result omitted; call/result pairing is preserved.)"
+            if content != stub:
                 msg["content"] = stub
 
     return messages
 
 
-genai_client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY_DAGNE"))
+genai_client = genai.Client(
+    api_key=os.environ.get("GEMINI_API_KEY_DAGNE") or os.environ.get("GEMINI_API_KEY")
+)
 
 
 def _to_gemini_tools(openai_tools: list) -> list:
@@ -197,7 +237,7 @@ def _to_gemini_tools(openai_tools: list) -> list:
 
 # --------------------------------------------------------- clickButton ----
 # Clicks an interactive tab/accordion button by its btn_id within the active session.
-def clickButton(btn_id: int, session=None):
+def clickButton(btn_id: int, session=None, auto_scan: bool = False):
     """Click a tab/accordion button by its btn_id (from scanAndExtract's button list)."""
     active_registry = (
         session.button_registry if session is not None else button_registry
@@ -208,15 +248,34 @@ def clickButton(btn_id: int, session=None):
     entry = active_registry[btn_id]
     label = entry.get("label", f"button {btn_id}")
     try:
-        btn = active_page.locator(f"[data-btn-id='{btn_id}']").first
-        if btn.count() == 0 or not btn.is_visible():
-            return f"error: button '{label}' is no longer visible on the page."
-        btn.scroll_into_view_if_needed()
-        btn.click()
-        active_page.wait_for_timeout(700)  # let JS update the DOM
-        print(f"  clicked button [{btn_id}]: '{label}'")
+        with timed_stage(session, "control_interaction"):
+            btn = active_page.locator(f"[data-btn-id='{btn_id}']").first
+            if btn.count() == 0 or not btn.is_visible():
+                return f"error: button '{label}' is no longer visible on the page."
+            btn.scroll_into_view_if_needed()
+            btn.click()
+            active_page.wait_for_timeout(700)  # let JS update the DOM
+        if session is not None and active_page and hasattr(active_page, "url"):
+            session.scanned_urls.discard(clean_url(active_page.url))
+        logger.info(
+            "job=%s content control clicked (button_id=%s, label=%r).",
+            session.job_id[:8] if session is not None else "standalone",
+            btn_id,
+            label,
+        )
+        if auto_scan:
+            scan_summary = scanAndExtract(session=session)
+            with timed_stage(session, "link_discovery"):
+                links_text = get_links(session=session)
+            return f"Clicked '{label}'.\n\n{scan_summary}\n\n## Candidate Links on This Page\n{links_text}"
         return f"Clicked '{label}'. Call scanAndExtract again to read the revealed content."
     except Exception as e:
+        logger.warning(
+            "job=%s content control click failed (button_id=%s, error_type=%s).",
+            session.job_id[:8] if session is not None else "standalone",
+            btn_id,
+            type(e).__name__,
+        )
         return f"error clicking button '{label}': {e}"
 
 
@@ -232,6 +291,7 @@ def runFunction(
         "openPage": openPage,
         "scanAndExtract": scanAndExtract,
         "save_note": save_note,
+        "save_notes": save_notes,
         "save_verification": session.save_verification if session is not None else None,
         "save_results": save_results,
         "call_user": call_user,
@@ -243,6 +303,8 @@ def runFunction(
         current_page = session.page if session is not None else globals().get("page")
         if function_name == "save_note":
             return save_note(page=current_page, session=session, **args)
+        elif function_name == "save_notes":
+            return save_notes(page=current_page, session=session, **args)
         elif function_name == "save_verification" and session is not None:
             return session.save_verification(
                 page=current_page, page_text=page_text, **args
@@ -253,12 +315,19 @@ def runFunction(
             link_id = args.get("link_id")
             url = args.get("url")
             return openPage(
-                link_id=link_id, url=url, page=current_page, session=session
+                link_id=link_id,
+                url=url,
+                page=current_page,
+                session=session,
+                auto_inspect=True,
             )
         elif function_name == "clickButton":
-            return clickButton(btn_id=args["btn_id"], session=session)
+            return clickButton(
+                btn_id=args["btn_id"], session=session, auto_scan=True
+            )
         elif function_name == "get_links":
-            return get_links(session=session)
+            with timed_stage(session, "link_discovery"):
+                return get_links(session=session)
         elif function_name == "scanAndExtract":
             return scanAndExtract(session=session)
         elif args:
@@ -266,7 +335,12 @@ def runFunction(
         else:
             return function()
     except Exception as e:
-        print(f"error executing {function_name}: {e}")
+        logger.warning(
+            "job=%s tool execution failed (tool=%s, error_type=%s).",
+            session.job_id[:8] if session is not None else "standalone",
+            function_name,
+            type(e).__name__,
+        )
         return f"error executing {function_name}: {e}"
 
 
@@ -426,7 +500,37 @@ def score_candidate_link(
 
 
 # --------------------------------------------------------- get_links ----
-# Collects, filters, and scores visible links on the current page for the active session.
+_GET_LINKS_JS = r"""
+(genericLabels) => {
+  const genericSet = new Set(genericLabels);
+  const anchors = [...document.querySelectorAll("a[href]")].filter(el => !el.closest("svg"));
+  const items = [];
+  for (const el of anchors) {
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === "none" || style.visibility === "hidden" || el.getClientRects().length === 0) {
+      continue;
+    }
+    const href = el.getAttribute("href") || "";
+    const rawLabel = (el.innerText || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+    let region = "content";
+    const regEl = el.closest("nav, header, footer, aside");
+    if (regEl) region = regEl.tagName.toLowerCase();
+    let ctx = "";
+    const normLabel = rawLabel.toLowerCase().replace(/^[ .\u00bb>\u2192\u2026:]+|[ .\u00bb>\u2192\u2026:]+$/g, "");
+    if (rawLabel && genericSet.has(normLabel)) {
+      const container = el.closest("li, p, section, article");
+      if (container) {
+        ctx = (container.innerText || "").replace(rawLabel, "").replace(/\s+/g, " ").trim().slice(0, 60);
+      }
+    }
+    items.push({ href, label: rawLabel, region, ctx });
+  }
+  return { total: anchors.length, items };
+}
+"""
+
+
+# Collects, filters, and scores visible links on the current page in one browser evaluate call.
 def get_links(session=None):
     active_page = session.page if session is not None else globals().get("page")
     active_hub = (
@@ -436,15 +540,13 @@ def get_links(session=None):
     active_tm = session.target_manager if session is not None else target_manager
     active_base_domain = session.base_domain if session is not None else None
 
-    # Links only. Buttons are dropped: they have no URL, so openPage couldn't open them.
-    els = active_page.locator("a[href]:not(svg a)")
     here = clean_url(
         active_page.url
     )  # current page, to skip links that point to itself
+    visited_clean = {clean_url(u) for u in active_visited}
     seen = set()  # URLs already accepted (duplicate check)
     candidates = []
     dropped = []  # (reason, label, url): only used for the debug printout
-    total = els.count()
 
     active_hub_id = (
         active_hub.get("hub_id", "university_admissions_hub")
@@ -452,16 +554,14 @@ def get_links(session=None):
         else "university_admissions_hub"
     )
 
-    for i in range(total):
-        el = els.nth(i)
-        if not el.is_visible():  # skip hidden elements
-            continue
+    eval_data = active_page.evaluate(_GET_LINKS_JS, list(GENERIC_LABELS))
+    total = int(eval_data.get("total", 0))
+    raw_items = eval_data.get("items", [])
 
-        # Cheap checks first. Every el.* call is a browser round trip, so we drop as many
-        # links as possible BEFORE the slow lookups (label, region, context).
-        href = el.get_attribute("href")
+    for item in raw_items:
+        href = item.get("href", "")
         target = clean_url(
-            urljoin(active_page.url, href or "")
+            urljoin(active_page.url, href)
         )  # resolve "/apply" into a full URL
 
         # Capture direct Common App links discovered on the university site
@@ -475,16 +575,15 @@ def get_links(session=None):
         )  # URL-only checks (label not read yet)
         if not reason and target == here:
             reason = "same page"
+        if not reason and target in visited_clean:
+            reason = "already visited"
         if not reason and target in seen:
             reason = "duplicate"
         if reason:
             dropped.append((reason, "", target))
             continue
 
-        # 1) label: visible text, fallback to aria-label for icon-only links
-        label = " ".join(
-            (el.inner_text() or el.get_attribute("aria-label") or "").split()
-        )
+        label = item.get("label", "")
         if not label or len(label) > 100:
             continue
         reason = is_junk(
@@ -495,36 +594,24 @@ def get_links(session=None):
             continue
         seen.add(target)  # accepted: later copies are duplicates
 
-        # 2) region: nav/header/footer/aside ancestor? (shown only when it's not plain content)
-        region = "content"
-        for tag in ("nav", "header", "footer", "aside"):
-            if el.locator(f"xpath=ancestor::{tag}").count() > 0:
-                region = tag
-                break
-
-        # 3) context: only fetched when the label is generic ("read more"), which also skips
-        #    two browser calls for every other link
-        ctx = ""
-        if label.lower().strip(" .»>→…:") in GENERIC_LABELS:
-            parent = el.locator(
-                "xpath=ancestor::*[self::li or self::p or self::section or self::article][1]"
-            )
-            if parent.count():
-                ctx = " ".join(parent.inner_text().replace(label, "").split())[:CTX_MAX]
+        region = item.get("region", "content")
+        ctx = item.get("ctx", "")
+        link_id = register(target, session=session)
 
         score = score_candidate_link(
             label, target, region, active_hub_id, active_visited
         )
-        candidates.append(
-            {
-                "id": register(target, session=session),
-                "label": label[:LABEL_MAX],
-                "path": short_path(target),
-                "region": region,
-                "ctx": ctx,
-                "score": score,
-            }
-        )
+        entry = {
+            "id": link_id,
+            "label": label[:LABEL_MAX],
+            "path": short_path(target),
+            "region": region,
+            "ctx": ctx,
+            "score": score,
+        }
+        candidates.append(entry)
+        if session is not None:
+            session.discovered_links[target] = entry
 
     # Sort candidates by relevance score descending so the most pertinent admissions/aid links come first
     candidates.sort(key=lambda c: c["score"], reverse=True)
@@ -550,14 +637,22 @@ def get_links(session=None):
     )
 
     if DEBUG_LINKS:  # use this output to tune the lists above
-        print(
-            f"[get_links] {total} candidates -> {len(lines)} kept (scored & prioritized), {len(dropped)} dropped, "
-            f"{len(result)} characters sent to the model"
+        logger.debug(
+            "Link discovery: candidates=%d kept=%d dropped=%d result_chars=%d.",
+            total,
+            len(lines),
+            len(dropped),
+            len(result),
         )
         for reason, label, url in dropped[
             :10
         ]:  # first 10 only, to keep the terminal readable
-            print(f"   dropped ({reason}): {label!r} {url}")
+            logger.debug(
+                "Dropped link candidate (reason=%s, label=%r, url=%s).",
+                reason,
+                label,
+                safe_url_for_log(url),
+            )
 
     return (
         result  # one string, so str(function_response) in your loop leaves it unchanged
@@ -828,18 +923,23 @@ def expand_selected_controls(page, selected_ids):
             page.wait_for_timeout(350)
 
         except Exception as e:
-            print(f"Failed to expand control id {cid}: {e}")
-    print(f"hidden content clicked. click count: {clicked_count}")
+            logger.warning(
+                "Hidden control expansion failed (control_id=%s, error_type=%s).",
+                cid,
+                type(e).__name__,
+            )
+    logger.debug("Hidden controls expanded: count=%d.", clicked_count)
     return clicked_count
 
 
 # ---------------------------------------- discovery orchestrator ----
 # Discovers and expands relevant collapsed controls on the given Playwright page.
-def reveal_relevant_hidden_content(active_page, max_rounds=2):
+def reveal_relevant_hidden_content(active_page, max_rounds=2, session=None):
     visited_signatures = set()
 
     for r in range(1, max_rounds + 1):
-        controls = get_expandable_controls(active_page)
+        with timed_stage(session, "control_discovery"):
+            controls = get_expandable_controls(active_page)
         if not controls:
             break
 
@@ -853,7 +953,12 @@ def reveal_relevant_hidden_content(active_page, max_rounds=2):
         if not unvisited:
             break
 
-        selected_ids = ask_llm_for_relevant_controls(unvisited)
+        with timed_stage(session, "control_selection_local"):
+            selected_ids, ambiguous = select_obvious_controls(unvisited)
+        if ambiguous:
+            with timed_stage(session, "control_selection_llm"):
+                selected_ids.extend(ask_llm_for_relevant_controls(ambiguous))
+        selected_ids = list(dict.fromkeys(selected_ids))
         if not selected_ids:
             break
 
@@ -866,16 +971,16 @@ def reveal_relevant_hidden_content(active_page, max_rounds=2):
                 )
                 visited_signatures.add(sig)
 
-        clicked = expand_selected_controls(active_page, selected_ids)
+        with timed_stage(session, "control_interaction"):
+            clicked = expand_selected_controls(active_page, selected_ids)
+            active_page.wait_for_timeout(400)
         if clicked == 0:
             break
-
-        active_page.wait_for_timeout(400)
 
 
 # ==========================================================================================
 # Navigates the active session's browser page to a registered link_id or direct URL.
-def openPage(link_id=None, url=None, page=None, session=None):
+def openPage(link_id=None, url=None, page=None, session=None, auto_inspect: bool = False):
     current_page = (
         page
         if page is not None
@@ -913,19 +1018,69 @@ def openPage(link_id=None, url=None, page=None, session=None):
         base = current_page.url if current_page else active_start_url
         target_url = urljoin(base or active_start_url, target_url)
 
-    print("went to", target_url)
+    safe_target = safe_url_for_log(target_url)
+    clean_target = clean_url(target_url)
+    visited_clean = {clean_url(u) for u in active_visited}
+    if (
+        auto_inspect
+        and session is not None
+        and clean_target in visited_clean
+        and clean_target in session.scanned_urls
+    ):
+        logger.debug(
+            "job=%s skipping already visited & scanned page=%s.",
+            session.job_id[:8],
+            safe_target,
+        )
+        return (
+            f"Already visited and scanned {target_url}. "
+            "Do NOT re-open visited pages — pick a different unvisited link_id, or call `save_results` if done."
+        )
+
+    logger.info(
+        "job=%s navigating to page=%s.",
+        session.job_id[:8] if session is not None else "standalone",
+        safe_target,
+    )
     try:
         active_visited.append(target_url)
-        current_page.goto(target_url, timeout=60000, wait_until="domcontentloaded")
-        print("[openPage] Discovering and expanding relevant hidden content...")
+        with timed_stage(session, "browser_navigation"):
+            current_page.goto(
+                target_url, timeout=60000, wait_until="domcontentloaded"
+            )
+        logger.debug("Discovering relevant hidden content (page=%s).", safe_target)
         try:
-            reveal_relevant_hidden_content(current_page, 2)
+            reveal_relevant_hidden_content(current_page, 1, session=session)
         except Exception as e:
-            print(f"Hidden content expansion error in openPage: {e}")
+            logger.warning(
+                "Hidden content discovery failed (page=%s, error_type=%s).",
+                safe_target,
+                type(e).__name__,
+            )
     except Exception as e:
-        print(f"openPage error: {e}")
+        logger.error(
+            "job=%s page navigation failed (page=%s, error_type=%s).",
+            session.job_id[:8] if session is not None else "standalone",
+            safe_target,
+            type(e).__name__,
+        )
         return f"error navigating to '{target_url}': {e}. Try another link from get_links or provide a different URL."
-    return f"navigated to link: {target_url}"
+
+    if not auto_inspect:
+        return f"navigated to link: {target_url}"
+
+    clean_current = clean_url(current_page.url)
+    if session is not None and clean_current in session.scanned_urls:
+        scan_summary = (
+            f"[Extraction Summary on {safe_url_for_log(current_page.url)}]\n"
+            "Already scanned earlier in this session; saved notes remain in the session."
+        )
+    else:
+        scan_summary = scanAndExtract(session=session)
+
+    with timed_stage(session, "link_discovery"):
+        links_text = get_links(session=session)
+    return f"navigated to link: {target_url}\n\n{scan_summary}\n\n## Candidate Links on This Page\n{links_text}"
 
 
 # =====================================================================
@@ -974,6 +1129,84 @@ SCAN_JS = r"""
 
 # --------------------------------------------------------- scanAndExtract ----
 # Scans the active session's current page, detects interactive controls, and extracts facts via Gemini.
+def _trace_message_chars(messages) -> int:
+    """Measure prompt size without retaining the conversation content."""
+    total = 0
+    for message in messages:
+        content = (
+            message.get("content")
+            if isinstance(message, dict)
+            else getattr(message, "content", None)
+        )
+        if isinstance(content, str):
+            total += len(content)
+        elif isinstance(content, list):
+            total += sum(
+                len(getattr(part, "text", ""))
+                for part in content
+                if isinstance(getattr(part, "text", None), str)
+            )
+    return total
+
+
+def _navigator_bad_request_details(exc) -> dict:
+    """Return safe provider/retry metadata without retaining the error message."""
+    provider_error_code = error_code(exc)
+    if isinstance(provider_error_code, str):
+        provider_error_code = provider_error_code.strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{1,64}", provider_error_code):
+            provider_error_code = None
+    elif not isinstance(provider_error_code, (int, float)):
+        provider_error_code = None
+
+    status_code = getattr(exc, "status_code", None)
+    if not isinstance(status_code, int):
+        status_code = getattr(exc, "code", None)
+    if isinstance(status_code, str) and status_code.isdigit():
+        status_code = int(status_code)
+    if not isinstance(status_code, int) or not 100 <= status_code <= 599:
+        status_code = None
+
+    tool_use_failed = provider_error_code == "tool_use_failed" or (
+        "tool_use_failed" in str(exc).lower()
+    )
+    return {
+        "provider_status_code": status_code,
+        "provider_error_code": provider_error_code,
+        "retry_classification": "tool_use_failed" if tool_use_failed else "bad_request",
+        "retry_action": (
+            "append_tool_guidance_and_retry" if tool_use_failed else "stop"
+        ),
+    }
+
+
+def _trace_argument_summary(arguments) -> dict:
+    """Keep only safe scalar identifiers and lengths from tool arguments."""
+    if not isinstance(arguments, dict):
+        return {
+            "type": type(arguments).__name__,
+            "length": len(arguments) if isinstance(arguments, str) else None,
+        }
+
+    summary = {}
+    safe_values = {"link_id", "btn_id", "field", "status"}
+    for key, value in arguments.items():
+        if key in safe_values and isinstance(value, (str, int, float, bool)):
+            summary[key] = str(value)[:80] if isinstance(value, str) else value
+        elif key == "notes" and isinstance(value, list):
+            summary[key] = {"type": "list", "length": len(value)}
+        elif key.lower() in {"url", "href"} and isinstance(value, str):
+            safe_url = safe_url_for_log(value)
+            parts = urlsplit(safe_url)
+            summary[key] = {"host": parts.netloc[:120], "path": parts.path[:300]}
+        else:
+            summary[key] = {
+                "type": type(value).__name__,
+                "length": len(value) if isinstance(value, str) else None,
+            }
+    return summary
+
+
 def scanAndExtract(session=None):
     active_page = session.page if session is not None else globals().get("page")
     active_notes = session.notes if session is not None else notes
@@ -986,18 +1219,38 @@ def scanAndExtract(session=None):
         session.target_field if session is not None else globals().get("target_field")
     )
 
+    if session is not None:
+        session.page_scan_count += 1
+        scan_number = session.page_scan_count
+    else:
+        scan_number = None
+
+    scan_page = safe_url_for_log(
+        active_page.url if active_page and hasattr(active_page, "url") else None
+    )
+    logger.info(
+        "job=%s extraction scan started (scan=%s, page=%s).",
+        session.job_id[:8] if session is not None else "standalone",
+        scan_number if scan_number is not None else "unknown",
+        scan_page,
+    )
+
     notes_before = len(active_notes)
     try:
-        raw = active_page.evaluate(
-            SCAN_JS,
-            {  # step 3: boilerplate removed in the browser
-                "always": ALWAYS_REMOVE,
-                "headfoot": HEADFOOT_REMOVE,
-                "guarded": GUARDED_REMOVE,
-            },
-        )
+        with timed_stage(session, "page_scan"):
+            raw = active_page.evaluate(
+                SCAN_JS,
+                {  # step 3: boilerplate removed in the browser
+                    "always": ALWAYS_REMOVE,
+                    "headfoot": HEADFOOT_REMOVE,
+                    "guarded": GUARDED_REMOVE,
+                },
+            )
     except Exception as e:
-        print(f"scanAndExtract cleanup failed, using plain body text: {e}")
+        logger.warning(
+            "Page cleanup failed; falling back to body text (error_type=%s).",
+            type(e).__name__,
+        )
         raw = ""
     text = clean_text(raw)  # step 4
     if not text:  # fallback if removal left nothing
@@ -1006,7 +1259,8 @@ def scanAndExtract(session=None):
         {"kept": text[:WEBPAGE_BODYTEXT_MAX], "droped": text[WEBPAGE_BODYTEXT_MAX:]}
     )
     if "CAPTCHA" in text or "verification" in text:
-        time.sleep(60)
+        with timed_stage(session, "challenge_wait"):
+            time.sleep(60)
 
     # ---- Detect interactive tab / accordion buttons on this page ----
     active_btn_reg.clear()
@@ -1057,9 +1311,12 @@ def scanAndExtract(session=None):
                 "\n\nInteractive buttons found on this page (call clickButton to reveal hidden content):\n"
                 + "\n".join(lines)
             )
-            print(f"  detected {len(lines)} interactive content button(s)")
+            logger.debug("Interactive content controls detected: count=%d.", len(lines))
     except Exception as e:
-        print(f"  button detection failed: {e}")
+        logger.warning(
+            "Interactive content control detection failed (error_type=%s).",
+            type(e).__name__,
+        )
     # -----------------------------------------------------------------
 
     count = 0
@@ -1073,7 +1330,7 @@ def scanAndExtract(session=None):
         else "  (none yet)"
     )
     _missing_block = (
-        "\n".join(f"  - {t['target']}: {t['discription'][:120]}" for t in _missing)
+        "\n".join(f"  - {t['target']}: {t['discription']}" for t in _missing)
         if _missing
         else "  (all fields found)"
     )
@@ -1122,7 +1379,7 @@ Page content:
             if session is not None and session.priority_fields
             else ""
         )
-        mode_user_prompt = f"""Inspect the following webpage and save all newly discovered scholarship information using `save_note`.
+        mode_user_prompt = f"""Inspect the following webpage and save all newly discovered scholarship information using `save_notes`.
 ## Active Research Mission
 {f"Hub: {active_hub['title']} ? {active_hub['discription']}" if active_hub else f"Field: {active_target.get('target', 'General')}" if isinstance(active_target, dict) else "General Admissions"}
 {prio_note}
@@ -1132,7 +1389,7 @@ Prioritize finding reliable information for this mission, but do not limit extra
 1. Examine the page content for every field in the FIELDS TO FIND list below.
 2. Identify facts that are explicitly supported by the page.
 3. Do NOT re-save fields listed under ALREADY RECORDED — skip them unless you have a material correction, EXCEPT for `deadline` and list-based fields. For `deadline`, ALWAYS save every newly found deadline (e.g. Early Decision, Early Action, Regular Decision, Financial Aid) with its specific decision round and date, even if another deadline was already recorded.
-4. Use `save_note` to record each new or materially improved finding according to the tool's actual schema.
+4. Use one `save_notes` call with a list of all new or materially improved findings, following the tool's actual schema.
 5. Preserve relevant conditions, dates, amounts, units, and exceptions.
 6. Do not overwrite valid existing information with empty, weaker, or unsupported findings.
 7. If the page contradicts an existing note, preserve the conflicting evidence rather than silently discarding either version.
@@ -1151,48 +1408,134 @@ Page content:
     while True:
         _check_cancelled(session)
         count += 1
-        print(
-            f"----------------------cycle {count} (SUDEVA: {mode_label})--------------------------------\n"
+        logger.debug(
+            "job=%s extraction model iteration started (scan=%s, iteration=%d, mode=%s).",
+            session.job_id[:8] if session is not None else "standalone",
+            scan_number if scan_number is not None else "unknown",
+            count,
+            mode_label,
         )
         if count == 15:
-            print(f"interrupted at iteration limit ({mode_label}) ---------")
+            logger.warning(
+                "job=%s extraction scan stopped at the iteration limit (scan=%s).",
+                session.job_id[:8] if session is not None else "standalone",
+                scan_number if scan_number is not None else "unknown",
+            )
             break
         interaction = None
+        model_event = {}
+        response_steps = []
         for attempt in range(1, 4):  # up to 3 tries
             try:
-                print(f"{mode_label} model computing .... (attempt {attempt}/3)")
-                interaction = genai_client.interactions.create(
-                    model="gemini-3.5-flash-lite",
-                    system_instruction=active_sys_prompt,
-                    input=mode_user_prompt,
-                    previous_interaction_id=previous_id,
-                    tools=_to_gemini_tools(active_tools),
+                logger.debug(
+                    "job=%s extraction request started (scan=%s, iteration=%d, attempt=%d/3).",
+                    session.job_id[:8] if session is not None else "standalone",
+                    scan_number if scan_number is not None else "unknown",
+                    count,
+                    attempt,
                 )
+                input_chars = (
+                    len(mode_user_prompt)
+                    if isinstance(mode_user_prompt, str)
+                    else sum(
+                        len(str(item.get("result", "")))
+                        for item in mode_user_prompt
+                        if isinstance(item, dict)
+                    )
+                )
+                with trace_event(
+                    session,
+                    "model_request",
+                    stage="page_extraction_llm",
+                    provider="google",
+                    model="gemini-3.5-flash-lite",
+                    scan_number=scan_number,
+                    iteration=count,
+                    attempt=attempt,
+                    page_path=(
+                        urlsplit(active_page.url).path[:300]
+                        if active_page and hasattr(active_page, "url")
+                        else None
+                    ),
+                    input_chars=input_chars,
+                    continuation=previous_id is not None,
+                ) as model_event:
+                    with timed_stage(session, "page_extraction_llm"):
+                        interaction = genai_client.interactions.create(
+                            model="gemini-3.5-flash-lite",
+                            system_instruction=active_sys_prompt,
+                            input=mode_user_prompt,
+                            previous_interaction_id=previous_id,
+                            tools=_to_gemini_tools(active_tools),
+                        )
+                    response_steps = list(getattr(interaction, "steps", None) or [])
+                    function_steps = [
+                        step for step in response_steps if step.type == "function_call"
+                    ]
+                    model_event["response_category"] = (
+                        "function_calls" if function_steps else "text_or_empty"
+                    )
+                    model_event["tool_count"] = len(function_steps)
+                    model_event["tool_names"] = [
+                        step.name for step in function_steps
+                    ]
+                    usage_info = getattr(interaction, "usage", None)
+                    for token_field in (
+                        "prompt_tokens",
+                        "completion_tokens",
+                        "input_tokens",
+                        "output_tokens",
+                        "total_tokens",
+                    ):
+                        token_value = getattr(usage_info, token_field, None)
+                        if isinstance(token_value, (int, float)):
+                            model_event[token_field] = token_value
                 break  # success, stop retrying
             except errors.ClientError as e:
                 if e.code == 429:
-                    print(f"Rate limit hit: {e}")
                     if attempt < 3:
-                        print("Retrying in 30 seconds...")
-                        time.sleep(30)
+                        logger.warning(
+                            "Extraction request rate-limited (attempt=%d/3); retrying after 30 seconds.",
+                            attempt,
+                        )
+                        with timed_stage(session, "retry_wait"):
+                            time.sleep(30)
                     else:
-                        print("Rate limit: all 3 attempts failed, safely exiting.")
+                        logger.error(
+                            "Extraction request exhausted retries after rate limits."
+                        )
                 elif e.code == 400:
-                    print(f"tool call glitch, retrying: {e}")
-                    time.sleep(3)
+                    logger.warning(
+                        "Extraction request rejected as invalid (code=%s); retrying.",
+                        e.code,
+                    )
+                    with timed_stage(session, "retry_wait"):
+                        time.sleep(3)
                     continue  # try the same request again
             except errors.ServerError as e:
-                print(f"Google servers are having issues [{e.code}]: {e}")
                 if attempt < 3:
-                    print("Retrying connection in 10 seconds...")
-                    time.sleep(10)
+                    logger.warning(
+                        "Extraction provider returned a server error (code=%s, attempt=%d/3); retrying after 10 seconds.",
+                        e.code,
+                        attempt,
+                    )
+                    with timed_stage(session, "retry_wait"):
+                        time.sleep(10)
                 else:
-                    print("Connection error: all 3 attempts failed, safely exiting.")
+                    logger.error(
+                        "Extraction provider retries exhausted (error_code=%s).",
+                        e.code,
+                    )
                     break
             except Exception as e:
-                print(f"Unexpected {mode_label} error: {e}")
+                logger.warning(
+                    "Extraction request failed (error_type=%s, attempt=%d/3).",
+                    type(e).__name__,
+                    attempt,
+                )
                 if attempt < 2:
-                    time.sleep(5)
+                    with timed_stage(session, "retry_wait"):
+                        time.sleep(5)
                 break
         if interaction is None:
             break
@@ -1200,21 +1543,45 @@ Page content:
         # print(f"token used: {usage}")
         function_results = []
         text_response = None
-        for steps in interaction.steps:  # type: ignore
+        for steps in response_steps:  # type: ignore
             if steps.type == "thought":
-                print(f"thought process: \n {steps.summary}")
+                continue
             elif steps.type == "function_call":
-                result = runFunction(
+                call_id = getattr(steps, "id", None)
+                logger.debug(
+                    "job=%s extraction tool requested (tool=%s, scan=%s, iteration=%d).",
+                    session.job_id[:8] if session is not None else "standalone",
                     steps.name,
-                    steps.arguments,
-                    session=session,
-                    page_text=text[:WEBPAGE_BODYTEXT_MAX],
+                    scan_number if scan_number is not None else "unknown",
+                    count,
                 )
+                with trace_event(
+                    session,
+                    "tool_call",
+                    provider="google",
+                    model="gemini-3.5-flash-lite",
+                    parent_sequence=model_event.get("sequence"),
+                    tool_name=steps.name,
+                    tool_call_id=call_id,
+                    scan_number=scan_number,
+                    iteration=count,
+                    argument_summary=_trace_argument_summary(steps.arguments),
+                ) as tool_event:
+                    result = runFunction(
+                        steps.name,
+                        steps.arguments,
+                        session=session,
+                        page_text=text[:WEBPAGE_BODYTEXT_MAX],
+                    )
+                    result_text = str(result)
+                    tool_event["result_length"] = len(result_text)
+                    if result_text.lower().startswith("error"):
+                        tool_event["outcome"] = "error"
                 function_results.append(
                     {
                         "type": "function_result",
                         "name": steps.name,
-                        "call_id": steps.id,
+                        "call_id": call_id,
                         "result": str(result),
                     }
                 )
@@ -1225,11 +1592,9 @@ Page content:
                     if getattr(c, "type", "") == "text" or hasattr(c, "text")
                 )
         if not function_results:
-            if text_response:
-                print(f"{mode_label} response: \n{text_response}")
             break
         mode_user_prompt = function_results
-        previous_id = interaction.id
+        previous_id = getattr(interaction, "id", None)
 
     new_notes = active_notes[notes_before:]
     if new_notes:
@@ -1266,10 +1631,20 @@ Page content:
         guidance = "Next Action: Call get_links and pick links that lead to the remaining missing fields above."
 
     url_path = (
-        short_path(active_page.url)
+        safe_url_for_log(active_page.url)
         if active_page and hasattr(active_page, "url")
-        else "page"
+        else "[unknown]"
     )
+    logger.info(
+        "job=%s extraction scan finished (scan=%s, page=%s, new_fields=%d, remaining_fields=%d).",
+        session.job_id[:8] if session is not None else "standalone",
+        scan_number if scan_number is not None else "unknown",
+        url_path,
+        len(new_notes),
+        len(missing_in_hub) if active_hub else len(all_missing),
+    )
+    if session is not None and active_page and hasattr(active_page, "url"):
+        session.scanned_urls.add(clean_url(active_page.url))
     return f"[Extraction Summary on {url_path}]\n{yield_msg}\n\n{hub_status}\n\n{guidance}{btn_summary}"
 
 
@@ -1286,26 +1661,65 @@ def error_code(e):
 
 
 NAV_SYSTEM_PROMPT = """You are the navigation agent for a university admissions and scholarship research system.
-Your job is to explore the university website to accomplish the active Research Hub Mission.
+Your job is to explore the website to accomplish the active Research Hub Mission.
+
+How tools work:
+- The opening message already includes the current page's extraction summary and available links.
+- Calling `openPage(link_id)` (or `openPage(url=...)`) automatically navigates, expands relevant sections, scans & extracts facts, AND returns the new page's extraction summary and Candidate Links in one response.
+- Calling `clickButton(btn_id)` automatically clicks the tab/accordion and re-scans the revealed content.
 
 Your workflow:
-1. Call `scanAndExtract` on the current page to extract all admissions and financial information present.
-2. If the result lists "Interactive buttons found on this page", call `clickButton(btn_id)` ONLY if the button label is specifically relevant to the missing fields (e.g. FAQ or Requirements tabs). Otherwise, proceed directly to get_links.
-3. Call `get_links` to view prioritized candidate links on the current page.
-4. Pick the most promising link for the active Research Hub Mission and call `openPage` with its `link_id` (or pass a direct URL string to `openPage` if you know the exact URL).
+1. Review the extraction summary, remaining missing fields, and Candidate Links.
+2. If "Interactive buttons found on this page" lists a button specifically relevant to missing fields, call `clickButton(btn_id)`.
+3. Otherwise pick the most promising unvisited link for the active Research Hub Mission and call `openPage` with its `link_id` (or pass a direct URL string if you know the exact URL).
+4. Keep exploring deeper subpages (e.g. /testing, /international, /financial-aid-enhancements, /costs) until the hub's missing fields are covered.
+5. Call `save_results` once all fields in the hub/site have been investigated.
 
 Additional rules:
-- Stay focused on the active Research Hub Mission (e.g. explore the admissions section thoroughly before moving to financial aid).
-- Consider hierarchical paths: admissions requirements, testing, and deadlines are typically under /admission, /apply, or /international.
-- Skip irrelevant links (e.g. athletics, news, alumni magazine, social media, general student logins).
-- Skip pages already listed under "Recently Visited URLs" — jump to the most relevant unvisited link instead.
-- When all fields across the hub or site have been investigated, call `save_results`.
+- Stay focused on the active Research Hub Mission.
+- Skip irrelevant links (athletics, news, alumni magazine, social media, student logins) and pages already listed under "Recently Visited URLs".
 
-Use only the provided tools: `scanAndExtract`, `clickButton`, `get_links`, `openPage`, `save_results`, `call_user`."""
+Use only the provided tools: `openPage`, `clickButton`, `scanAndExtract`, `get_links`, `save_results`, `call_user`."""
 
 
-# Builds the Navigator's opening user prompt with live context from the active ResearchSession.
-def build_nav_hub_prompt(hub: dict, visited: list, session=None) -> str:
+# Formats the top already-discovered unvisited links scored for a specific hub mission.
+def _build_discovered_hub_links(hub: dict, session, limit: int = 25) -> str:
+    if session is None or not session.discovered_links:
+        return ""
+    hub_id = hub.get("hub_id", "university_admissions_hub")
+    visited_clean = {clean_url(u) for u in session.visited_links}
+    scored = []
+    for url, entry in session.discovered_links.items():
+        if url in visited_clean:
+            continue
+        score = score_candidate_link(
+            entry.get("label", ""),
+            url,
+            entry.get("region", "content"),
+            hub_id,
+            list(visited_clean),
+        )
+        scored.append((score, entry))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    lines = []
+    for _, c in scored[:limit]:
+        parts = [str(c["id"]), c["label"], c["path"]]
+        if c.get("region", "content") != "content":
+            parts.append(c["region"])
+        if c.get("ctx"):
+            parts.append(f"ctx: {c['ctx']}")
+        lines.append(" | ".join(parts))
+    return "id | label | path\n" + "\n".join(lines) if lines else ""
+
+
+# Builds the Navigator's opening user prompt with live context, initial scan, and links.
+def build_nav_hub_prompt(
+    hub: dict,
+    visited: list,
+    session=None,
+    initial_scan: str | None = None,
+    initial_links: str | None = None,
+) -> str:
     """Build the Navigator's opening user message with live context for the active Hub Mission."""
     found_summary = get_notes_summary(session=session)
     missing_in_hub = get_hub_missing_fields(hub, session=session)
@@ -1327,16 +1741,29 @@ def build_nav_hub_prompt(hub: dict, visited: list, session=None) -> str:
         "\n".join(f"  - {u}" for u in visited[-15:]) if visited else "  (none yet)"
     )
 
-    return (
-        f"Active Research Hub Mission: '{hub['title']}'\n"
-        f"Mission Objective: {hub['discription']}\n"
-        f"Starting URL: {start_url}\n\n"
-        f"## Priority Missing Fields for This Hub:\n{hub_missing_names}\n\n"
-        f"## Other Missing Fields Across Site:\n{other_missing_names}\n\n"
-        f"## Already Found (skip navigating solely for these):\n{found_lines}\n\n"
-        f"## Recently Visited URLs (skip re-scanning these):\n{visited_block}\n\n"
-        "Begin: call `scanAndExtract`, then `get_links`, then `openPage` ? all in this turn."
-    )
+    sections = [
+        f"Active Research Hub Mission: '{hub['title']}'",
+        f"Mission Objective: {hub['discription']}",
+        f"Starting URL: {start_url}",
+        f"## Priority Missing Fields for This Hub:\n{hub_missing_names}",
+        f"## Other Missing Fields Across Site:\n{other_missing_names}",
+        f"## Already Found (skip navigating solely for these):\n{found_lines}",
+        f"## Recently Visited URLs (skip re-scanning these):\n{visited_block}",
+    ]
+    if initial_scan:
+        sections.append(f"## Current Page Extraction Summary:\n{initial_scan}")
+    if initial_links:
+        sections.append(
+            f"## Candidate Links Available Now (pick a link_id and call `openPage`):\n{initial_links}"
+        )
+        sections.append(
+            "Begin: call `openPage` on the best link_id above (or `clickButton` if a tab above is relevant)."
+        )
+    else:
+        sections.append(
+            "Begin: call `openPage` (or `get_links` if no links are shown yet)."
+        )
+    return "\n\n".join(sections)
 
 
 # Fallback prompt builder that delegates to build_nav_hub_prompt with the active session.
@@ -1349,7 +1776,7 @@ def build_nav_user_prompt(active_target, visited, session=None):
 
 EXTRACTOR_MODE_SYSTEM_PROMPT = """You are running in SUDEVA Extractor Mode (information extraction agent for a scholarship and university research system).
 
-Your job is to inspect the current webpage and extract all useful, factual information. You have access to the `save_note`
+Your job is to inspect the current webpage and extract all useful, factual information. You have access to the `save_notes`
 tool, which you must use to record newly discovered information.
 
 Core responsibilities:
@@ -1357,8 +1784,10 @@ Core responsibilities:
 Use these fields `{field_defs}` definitions as the source of truth for which fields can be recorded.
 Do not restrict extraction to the active navigation target. The target tells you what information is especially important, but you must record other useful discoveries too.
 
-2. Record facts using save_note:
-- Use `save_note` according to its actual tool schema: field (string from NOTE_FIELDS) and value (string).
+2. Record facts using save_notes:
+- Use `save_notes` according to its actual tool schema: provide a `notes` list of field/value objects.
+- Make ONE batch call for all supported facts found on this page.
+- For list fields (e.g. `required_documents`, `fields`, `campus_locations`, `accepted_english_proficiency_tests`), combine all items into ONE comma-separated string in a single note object rather than repeating the same field multiple times.
 - Record only information supported by the page.
 - Preserve exact values, conditions, exceptions, currencies, dates, and units whenever available.
 - If a page contains multiple relevant facts, record each supported fact rather than choosing only one.
@@ -1386,10 +1815,13 @@ Do not restrict extraction to the active navigation target. The target tells you
   * `need_blind`: Record 'true' if the institution is need-blind (financial need is not considered in admissions). Record 'false' if it is need-aware or considers financial need. Do not record if financial need policy is not mentioned.
   * `sat_required`: Record 'true' if SAT/ACT scores are mandatory. Record 'false' if the school is test-optional, test-free, test-blind, or does not require SAT scores. Do not record if testing policy is not mentioned.
   * `english_proficiency_required`: Record 'true' if proof of English proficiency (TOEFL, IELTS, DET) is required for admission (e.g. for international students or non-native speakers). Record 'false' if waived, optional, or not required. Do not record if English proficiency testing is not mentioned.
-- `deadline`: Record all specific admission and financial aid deadlines (Early Decision, Early Action, Regular Decision, Financial Aid, etc.) with their respective dates and decision rounds. Always record any additional or newly discovered deadlines even if one deadline was already recorded previously.
+- `minimum_standardized_test_scores`: Record SAT/ACT score ranges or minimums; if test-optional/test-blind without a fixed score cutoff, explicitly record that policy (e.g. "Optional SAT or ACT; superscored").
+- `application_process`: Include step-by-step submission workflows such as self-reported vs official score reporting, portals, interviews, or enrollment verification.
+- `tuition_waiver_threshold`: Include income thresholds, tuition remission rules, or financial aid grant thresholds (e.g. minimum grant/income qualifiers for tuition/access grants).
+- `university_deadlines`: Record all specific admission and financial aid deadlines (Early Decision, Early Action, Regular Decision, Financial Aid, etc.) with their respective dates and decision rounds. Always record any additional or newly discovered deadlines even if one deadline was already recorded previously.
 
 5. Finish correctly:
-After inspecting the page and recording all supported findings with `save_note`, reply with 'done'."""
+After inspecting the page and recording all supported findings with `save_notes`, reply with 'done'."""
 
 
 VERIFIER_MODE_SYSTEM_PROMPT = """You are running in SUDEVA Verifier Mode (data verification agent for a scholarship and university research system).
@@ -1433,7 +1865,10 @@ def classify_entity_type(page, url: str) -> str:
             return "scholarship"
         return "university"
     except Exception as e:
-        print(f"[Entity Classifier] Fallback to 'university' due to error: {e}")
+        logger.warning(
+            "Entity classification failed; defaulting to university (error_type=%s).",
+            type(e).__name__,
+        )
         return "university"
 
 
@@ -1445,6 +1880,1407 @@ class JobCancelledError(Exception):
 def _check_cancelled(session) -> None:
     if session is not None and session.cancel_event is not None and session.cancel_event.is_set():
         raise JobCancelledError(f"Job '{session.job_id}' was cancelled.")
+
+
+# Asynchronously finds expandable UI controls (tabs, accordions, details) on a tab and tags them with data-exp-id.
+# Asynchronously finds expandable UI controls (tabs, accordions, details) on a tab using EXPANDABLE_SELECTOR.
+async def async_get_expandable_controls(active_page):
+    if active_page is None:
+        return []
+    try:
+        return await active_page.locator(EXPANDABLE_SELECTOR).evaluate_all(
+            """
+    elements => {
+        const headingSelector = "h1,h2,h3,h4,h5,h6";
+
+        function cleanText(value, limit = 350) {
+            return (value || "").replace(/\\s+/g, " ").trim().slice(0, limit);
+        }
+
+        function getText(element) {
+            return cleanText(element?.innerText || element?.textContent || "");
+        }
+
+        function getNearbyHeading(element) {
+            let current = element;
+            while (current && current !== document.body) {
+                let sibling = current.previousElementSibling;
+                while (sibling) {
+                    const heading = sibling.matches(headingSelector)
+                        ? sibling
+                        : sibling.querySelector(headingSelector);
+                    if (heading && getText(heading)) {
+                        return getText(heading, 120);
+                    }
+                    sibling = sibling.previousElementSibling;
+                }
+                current = current.parentElement;
+            }
+            const container = element.closest(
+                'nav, [role="navigation"], main, [role="main"], section, article'
+            );
+            if (container) {
+                const labelledBy = container.getAttribute("aria-labelledby");
+                if (labelledBy) {
+                    const labels = labelledBy
+                        .split(/\\s+/)
+                        .map(id => document.getElementById(id))
+                        .filter(Boolean)
+                        .map(getText)
+                        .filter(Boolean);
+                    if (labels.length) return labels.join(" ");
+                }
+                if (container.getAttribute("aria-label")) {
+                    return cleanText(container.getAttribute("aria-label"), 120);
+                }
+                const heading = container.querySelector(headingSelector);
+                if (heading) return getText(heading, 120);
+            }
+            return null;
+        }
+
+        function getLocation(element) {
+            if (element.closest('nav, [role="navigation"], header')) return "navigation";
+            if (element.closest('footer, [role="contentinfo"]')) return "footer";
+            if (element.closest('main, [role="main"], article')) return "main content";
+            return "other";
+        }
+
+        function findTarget(element) {
+            const controlledIds = (
+                element.getAttribute("aria-controls") ||
+                element.getAttribute("aria-owns") ||
+                ""
+            ).split(/\\s+/).filter(Boolean);
+
+            for (const id of controlledIds) {
+                const target = document.getElementById(id);
+                if (target) return target;
+            }
+
+            const targetSelector =
+                element.getAttribute("data-target") ||
+                element.getAttribute("data-swap-target");
+
+            if (targetSelector) {
+                try {
+                    const target = targetSelector.startsWith("#")
+                        ? document.getElementById(targetSelector.slice(1))
+                        : document.querySelector(targetSelector);
+                    if (target) {
+                        if (target.contains(element)) {
+                            const inner = target.querySelector(
+                                '[class*="content"], [class*="panel"], [class*="collapse"], [class*="body"], [aria-hidden], [hidden]'
+                            );
+                            if (inner && !inner.contains(element) && inner !== element) {
+                                return inner;
+                            }
+                        }
+                        return target;
+                    }
+                } catch (error) {
+                }
+            }
+
+            const container = element.closest(
+                '[class*="accordion"], [class*="collapse"], ' +
+                '[class*="dropdown"], [class*="panel"], [class*="tab"]'
+            );
+            if (container) {
+                const possibleTargets = container.querySelectorAll(
+                    '[aria-hidden="true"], [hidden], ' +
+                    '[class*="content"], [class*="panel"], [class*="collapse"], [class*="body"]'
+                );
+                for (const target of possibleTargets) {
+                    if (target === element || target.contains(element)) continue;
+                    return target;
+                }
+            }
+
+            let sibling = element.nextElementSibling;
+            if (!sibling && element.parentElement && element.parentElement !== document.body) {
+                sibling = element.parentElement.nextElementSibling;
+            }
+            if (sibling && !sibling.contains(element) && sibling !== element) {
+                return sibling;
+            }
+            return null;
+        }
+
+        function isHidden(element) {
+            if (!element) return null;
+            const style = window.getComputedStyle(element);
+            return (
+                element.hidden ||
+                element.getAttribute("aria-hidden") === "true" ||
+                style.display === "none" ||
+                style.visibility === "hidden" ||
+                style.maxHeight === "0px" ||
+                style.height === "0px" ||
+                element.getClientRects().length === 0
+            );
+        }
+
+        return elements.map((element, id) => {
+            const target = findTarget(element);
+            const controlText =
+                getText(element) ||
+                element.getAttribute("aria-label") ||
+                element.getAttribute("title") ||
+                "";
+            return {
+                id: id,
+                control_text: cleanText(controlText, 150),
+                location: getLocation(element),
+                nearby_heading: getNearbyHeading(element),
+                target_hidden: isHidden(target),
+                target_text: target ? getText(target) : ""
+            };
+        });
+    }
+    """
+        )
+    except Exception as e:
+        logger.debug("async_get_expandable_controls failed: %s", type(e).__name__)
+        return []
+
+
+# Asynchronously clicks selected expandable controls on a tab to reveal hidden DOM content.
+async def async_expand_selected_controls(active_page, selected_ids):
+    if active_page is None or not selected_ids:
+        return 0
+    clicked_count = 0
+    locators = active_page.locator(EXPANDABLE_SELECTOR)
+    for cid in selected_ids:
+        try:
+            elem = locators.nth(cid)
+            if await elem.count() == 0 or not await elem.is_visible():
+                continue
+            aria_expanded = await elem.get_attribute("aria-expanded")
+            if aria_expanded == "true":
+                continue
+            tag_name = await elem.evaluate("el => el.tagName.toLowerCase()")
+            if tag_name == "a":
+                href = await elem.get_attribute("href")
+                if href and not href.startswith("#") and not href.startswith("javascript:"):
+                    continue
+            if await elem.get_attribute("type") == "submit":
+                continue
+            await elem.scroll_into_view_if_needed(timeout=2000)
+            try:
+                await elem.click(timeout=3000)
+            except Exception:
+                await elem.dispatch_event("click")
+            clicked_count += 1
+            await active_page.wait_for_timeout(350)
+        except Exception as e:
+            logger.debug(
+                "async_expand_selected_controls failed (control_id=%s, error_type=%s).",
+                cid,
+                type(e).__name__,
+            )
+    return clicked_count
+
+
+# Asynchronously expands relevant tabs/accordions on a page before text extraction.
+async def async_reveal_relevant_hidden_content(active_page, max_rounds=1, session=None):
+    if active_page is None:
+        return 0
+    total_clicked = 0
+    seen_ids = set()
+
+    for _ in range(max_rounds):
+        controls = await async_get_expandable_controls(active_page)
+        fresh = [c for c in controls if c.get("id") not in seen_ids]
+        if not fresh:
+            break
+        for c in fresh:
+            seen_ids.add(c.get("id"))
+
+        obvious_ids, remaining = select_obvious_controls(fresh)
+        llm_ids = []
+        if remaining and len(remaining) <= 25:
+            llm_ids = await asyncio.to_thread(ask_llm_for_relevant_controls, remaining)
+        selected_ids = list(dict.fromkeys(obvious_ids + llm_ids))
+        if not selected_ids:
+            break
+        clicked = await async_expand_selected_controls(active_page, selected_ids)
+        total_clicked += clicked
+        if clicked == 0:
+            break
+    return total_clicked
+
+
+# Asynchronously collects, filters, scores, and registers visible links from a tab's current page.
+async def async_get_links(session, tab):
+    active_page = tab.page
+    if active_page is None or session is None:
+        return "ERROR: no page or session available."
+
+    active_hub = tab.current_hub
+    active_base_domain = session.base_domain
+    here = clean_url(active_page.url)
+    with session._lock:
+        visited_snapshot = list(session.visited_links)
+        visited_clean = {clean_url(u) for u in visited_snapshot}
+        active_tm = list(session.target_manager)
+
+    active_hub_id = (
+        (active_hub.get("hub_id") or active_hub.get("id") or "university_admissions_hub")
+        if isinstance(active_hub, dict)
+        else "university_admissions_hub"
+    )
+
+    eval_data = await active_page.evaluate(_GET_LINKS_JS, list(GENERIC_LABELS))
+    total = int(eval_data.get("total", 0)) if isinstance(eval_data, dict) else 0
+    raw_items = eval_data.get("items", []) if isinstance(eval_data, dict) else []
+
+    seen = set()
+    candidates = []
+    dropped = []
+    for item in raw_items:
+        href = item.get("href", "")
+        target = clean_url(urljoin(active_page.url, href))
+        if "commonapp.org" in target.lower():
+            for t in active_tm:
+                if t["target"] == "application_url" and t["status"] != "found":
+                    save_note("application_url", target, page=active_page, session=session)
+                    break
+
+        reason = is_junk("", target, base_domain=active_base_domain)
+        if not reason and target == here:
+            reason = "same page"
+        if not reason and target in visited_clean:
+            reason = "already visited"
+        if not reason and target in seen:
+            reason = "duplicate"
+        if reason:
+            dropped.append((reason, "", target))
+            continue
+
+        label = item.get("label", "")
+        if not label or len(label) > 100:
+            continue
+        reason = is_junk(label, target, base_domain=active_base_domain)
+        if reason:
+            dropped.append((reason, label, target))
+            continue
+        seen.add(target)
+
+        region = item.get("region", "content")
+        ctx = item.get("ctx", "")
+        link_id = session.register_url(target)
+        score = score_candidate_link(
+            label, target, region, active_hub_id, visited_snapshot
+        )
+        entry = {
+            "id": link_id,
+            "label": label[:LABEL_MAX],
+            "path": short_path(target),
+            "region": region,
+            "ctx": ctx,
+            "score": score,
+        }
+        candidates.append(entry)
+        with session._lock:
+            session.discovered_links[target] = entry
+
+    candidates.sort(key=lambda c: c["score"], reverse=True)
+    MAX_LINKS = 30
+    if len(candidates) > MAX_LINKS:
+        candidates = candidates[:MAX_LINKS]
+
+    lines = []
+    for c in candidates:
+        parts = [str(c["id"]), c["label"], c["path"]]
+        if c["region"] != "content":
+            parts.append(c["region"])
+        if c["ctx"]:
+            parts.append(f"ctx: {c['ctx']}")
+        lines.append(" | ".join(parts))
+
+    result_str = (
+        "id | label | path\n" + "\n".join(lines)
+        if lines
+        else "No usable links found on this page."
+    )
+    if DEBUG_LINKS:
+        logger.debug(
+            "tab=%s get_links summary (candidates=%d, kept=%d, dropped=%d, payload_chars=%d).",
+            tab.tab_id,
+            total,
+            len(lines),
+            len(dropped),
+            len(result_str),
+        )
+    return result_str
+
+
+# Asynchronously scans a tab's current page and runs Gemini extraction/verification under a concurrency semaphore.
+async def async_scan_and_extract(session, tab, gemini_sem, scan_number=None):
+    active_page = tab.page
+    if active_page is None or session is None:
+        return "ERROR: no page or session available."
+
+    _check_cancelled(session)
+    current_page_url = clean_url(active_page.url)
+    if scan_number is None:
+        scan_number = session.next_scan_number()
+
+    logger.info(
+        "job=%s tab=%s extraction scan started (scan=%d, page=%s).",
+        (session.job_id or "local")[:8],
+        tab.tab_id,
+        scan_number,
+        safe_url_for_log(current_page_url),
+    )
+
+    if session.is_url_scanned(current_page_url):
+        return (
+            f"Page {short_path(current_page_url)} was ALREADY scanned earlier. "
+            f"Do NOT rescan it; open a different unvisited link or click an unexplored content button."
+        )
+
+    session.mark_url_scanned(current_page_url)
+    try:
+        expanded_count = await async_reveal_relevant_hidden_content(
+            active_page, max_rounds=1, session=session
+        )
+        if expanded_count > 0:
+            logger.info(
+                "job=%s tab=%s expanded %d hidden section(s).",
+                (session.job_id or "local")[:8],
+                tab.tab_id,
+                expanded_count,
+            )
+
+        try:
+            with timed_stage(session, "page_scan"):
+                raw = await active_page.evaluate(
+                    SCAN_JS,
+                    {
+                        "always": ALWAYS_REMOVE,
+                        "headfoot": HEADFOOT_REMOVE,
+                        "guarded": GUARDED_REMOVE,
+                    },
+                )
+        except Exception as e:
+            logger.warning(
+                "job=%s tab=%s page cleanup failed; falling back to body text (%s).",
+                (session.job_id or "local")[:8],
+                tab.tab_id,
+                type(e).__name__,
+            )
+            raw = ""
+
+        text = clean_text(raw)
+        if not text:
+            text = clean_text(await active_page.inner_text("body") or "")
+
+        btns = []
+        try:
+            btns = await active_page.evaluate(
+                """() => {
+                document.querySelectorAll('[data-btn-id]').forEach(el => el.removeAttribute('data-btn-id'));
+                const selector = "button[aria-controls], button[aria-expanded], [role='tab']";
+                const allEls = [...document.querySelectorAll(selector)];
+                const contentEls = allEls.filter(el => {
+                    const inNav = el.closest("header, nav, footer, [role='navigation'], [role='banner'], [role='contentinfo']");
+                    return !inNav;
+                });
+                let validId = 0;
+                const items = [];
+                for (const el of contentEls) {
+                    const hidden = (el.offsetParent === null) || el.hidden || (window.getComputedStyle(el).display === 'none');
+                    if (hidden) continue;
+                    const expanded = el.getAttribute('aria-expanded');
+                    if (expanded === 'true') continue;
+                    const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().slice(0, 80);
+                    if (!label) continue;
+                    el.setAttribute('data-btn-id', String(validId));
+                    items.push({ btn_id: validId, label: label });
+                    validId++;
+                }
+                return items;
+            }"""
+            )
+        except Exception:
+            btns = []
+
+        if len(btns) > 0:
+            logger.info(
+                "job=%s tab=%s detected %d interactive content button(s).",
+                (session.job_id or "local")[:8],
+                tab.tab_id,
+                len(btns),
+            )
+
+        with session._lock:
+            tab.button_registry.clear()
+            btn_lines = []
+            for b in btns:
+                bid = b["btn_id"]
+                tab.button_registry[bid] = b["label"]
+                btn_lines.append(f"[btn_id={bid}] {b['label']}")
+            btns_info = "\n".join(btn_lines)
+            recorded_before = len(session.notes)
+
+        session.record_page_history(
+            text[:WEBPAGE_BODYTEXT_MAX], text[WEBPAGE_BODYTEXT_MAX:]
+        )
+
+        with session._lock:
+            already_found_summary = session.get_notes_summary()
+            active_target = (
+                tab.current_hub["title"]
+                if tab.current_hub
+                else session.target_field
+            )
+            missing_targets = [
+                t["target"]
+                for t in session.target_manager
+                if t["status"] == "not found"
+            ]
+
+        active_entity_type = session.entity_type
+        active_field_defs = get_field_definitions(active_entity_type)
+
+        if session.mode == "verify":
+            active_sys_prompt = VERIFIER_MODE_SYSTEM_PROMPT.format(
+                field_defs=active_field_defs
+            )
+            active_tools = get_verify_tools(active_entity_type)
+            existing_json = json.dumps(session.existing_data or {}, indent=2)
+            mode_user_prompt = (
+                f"Active research target: '{active_target}'.\n"
+                f"Entity type: {active_entity_type}\n"
+                f"Current URL: {current_page_url}\n\n"
+                f"Existing database values to verify:\n{existing_json}\n\n"
+                f"Webpage Text:\n{text[:WEBPAGE_BODYTEXT_MAX]}\n\n"
+                f"Call `save_verification` for every field confirmed or contradicted by this page, then reply 'done'."
+            )
+        else:
+            active_sys_prompt = EXTRACTOR_MODE_SYSTEM_PROMPT.format(
+                field_defs=active_field_defs
+            )
+            active_tools = get_ext_tools(active_entity_type)
+            mode_user_prompt = (
+                f"Active research target: '{active_target}'.\n"
+                f"Missing targets across site: {', '.join(missing_targets) or 'none'}.\n"
+                f"Already found (skip unless you find new/more specific details):\n{already_found_summary}\n\n"
+                f"Current URL: {current_page_url}\n"
+                f"Webpage Text:\n{text[:WEBPAGE_BODYTEXT_MAX]}\n\n"
+                f"Extract ALL supported facts using ONE `save_notes` call, then reply 'done'."
+            )
+
+        previous_id = None
+        count = 0
+        max_cycles = 4
+        while count < max_cycles:
+            _check_cancelled(session)
+            count += 1
+            interaction = None
+            for attempt in range(1, 4):
+                try:
+                    async with gemini_sem:
+                        with timed_stage(session, "page_extraction_llm"):
+                            interaction = await asyncio.to_thread(
+                                genai_client.interactions.create,
+                                model="gemini-3.5-flash-lite",
+                                system_instruction=active_sys_prompt,
+                                input=mode_user_prompt,
+                                previous_interaction_id=previous_id,
+                                tools=_to_gemini_tools(active_tools),
+                            )
+                    break
+                except errors.ClientError as e:
+                    if e.code == 429 and attempt < 3:
+                        logger.warning(
+                            "Extraction rate-limited (tab=%s, attempt=%d/3); sleeping 30s.",
+                            tab.tab_id,
+                            attempt,
+                        )
+                        await asyncio.sleep(30)
+                    elif e.code == 400 and attempt < 3:
+                        await asyncio.sleep(3)
+                    else:
+                        raise
+                except errors.ServerError as e:
+                    if attempt < 3:
+                        logger.warning(
+                            "Extraction server error (tab=%s, code=%s, attempt=%d/3); sleeping 10s.",
+                            tab.tab_id,
+                            e.code,
+                            attempt,
+                        )
+                        await asyncio.sleep(10)
+                    else:
+                        break
+                except Exception as e:
+                    logger.warning(
+                        "Extraction unexpected error (tab=%s, error_type=%s).",
+                        tab.tab_id,
+                        type(e).__name__,
+                    )
+                    break
+
+            if interaction is None:
+                break
+
+            response_steps = list(getattr(interaction, "steps", None) or [])
+            function_steps = [
+                step for step in response_steps if step.type == "function_call"
+            ]
+            if not function_steps:
+                break
+
+            tool_results = []
+            for step in function_steps:
+                fn_name = step.name
+                fn_args = (
+                    step.arguments
+                    if isinstance(step.arguments, dict)
+                    else json.loads(step.arguments)
+                )
+                fn_result = await async_run_function(
+                    fn_name, fn_args, session, tab, gemini_sem, page_text=text
+                )
+                tool_results.append(
+                    {
+                        "type": "function_result",
+                        "name": fn_name,
+                        "call_id": step.id,
+                        "result": str(fn_result),
+                    }
+                )
+            previous_id = interaction.id
+            mode_user_prompt = tool_results
+
+        with session._lock:
+            new_notes_count = len(session.notes) - recorded_before
+            newly_found_fields = list(
+                dict.fromkeys(
+                    n.get("field")
+                    for n in session.notes[recorded_before:]
+                    if n.get("field")
+                )
+            )
+            remaining_count = session.targets_unchecked()
+
+        logger.info(
+            "job=%s tab=%s extraction scan finished (scan=%d, page=%s, new_fields=%d, remaining_fields=%d).",
+            (session.job_id or "local")[:8],
+            tab.tab_id,
+            scan_number,
+            safe_url_for_log(current_page_url),
+            new_notes_count,
+            remaining_count,
+        )
+        summary = (
+            f"Scanned {short_path(current_page_url)}: saved {new_notes_count} note(s) "
+            f"({', '.join(newly_found_fields) or 'none new'}). "
+            f"Remaining missing targets: {remaining_count}."
+        )
+        if btns_info:
+            summary += f"\nInteractive content buttons on page:\n{btns_info}"
+        return summary
+    except JobCancelledError:
+        session.unmark_url_scanned(current_page_url)
+        raise
+    except Exception as e:
+        session.unmark_url_scanned(current_page_url)
+        logger.warning(
+            "job=%s tab=%s scan error on %s (%s).",
+            (session.job_id or "local")[:8],
+            tab.tab_id,
+            safe_url_for_log(current_page_url),
+            type(e).__name__,
+        )
+        return f"Scan failed on {short_path(current_page_url)}: {type(e).__name__}"
+
+
+# Asynchronously clicks a content button from a tab's button_registry and optionally scans updated DOM.
+async def async_click_button(btn_id, session, tab, gemini_sem, auto_scan=True):
+    active_page = tab.page
+    if active_page is None:
+        return "ERROR: no page available."
+    if btn_id not in tab.button_registry:
+        return f"Error: btn_id {btn_id} not found on current tab."
+
+    label = tab.button_registry[btn_id]
+    try:
+        el = active_page.locator(f'[data-btn-id="{btn_id}"]').first
+        if await el.count() == 0:
+            return f"Button '{label}' (btn_id={btn_id}) is no longer present on the page."
+        await el.scroll_into_view_if_needed(timeout=2000)
+        await el.click(timeout=3000)
+        await active_page.wait_for_timeout(800)
+        after_url = active_page.url
+        if auto_scan:
+            session.unmark_url_scanned(clean_url(after_url))
+            scan_summary = await async_scan_and_extract(session, tab, gemini_sem)
+            return f"Clicked '{label}' (url={short_path(after_url)}).\n{scan_summary}"
+        return f"Clicked '{label}' (url={short_path(after_url)})."
+    except Exception as e:
+        return f"Failed clicking button '{label}': {type(e).__name__}"
+
+
+# Atomically claims a URL across all tabs, navigates there on the tab's page, and optionally scans & lists links.
+async def async_open_page(
+    link_id=None,
+    url=None,
+    session=None,
+    tab=None,
+    gemini_sem=None,
+    auto_inspect=True,
+):
+    if session is None or tab is None or tab.page is None:
+        return "ERROR: missing session or tab."
+
+    _check_cancelled(session)
+    if link_id is not None:
+        with session._lock:
+            target_url = session.link_registry.get(link_id)
+        if target_url is None:
+            return f"ERROR: link_id {link_id} is not registered. Call `get_links` first."
+    elif url:
+        target_url = clean_url(url)
+    else:
+        return "ERROR: provide link_id or url."
+
+    if not session.try_claim_url(target_url):
+        return (
+            f"SKIPPED: {short_path(target_url)} was ALREADY claimed or visited by another tab. "
+            f"Pick a different unvisited link_id."
+        )
+
+    logger.info(
+        "job=%s tab=%s navigating to page=%s.",
+        (session.job_id or "local")[:8],
+        tab.tab_id,
+        safe_url_for_log(target_url),
+    )
+    try:
+        await tab.page.goto(target_url, wait_until="domcontentloaded", timeout=20000)
+        await tab.page.wait_for_timeout(800)
+        with session._lock:
+            tab.button_registry.clear()
+    except Exception as e:
+        logger.warning(
+            "job=%s tab=%s openPage error on %s (%s).",
+            (session.job_id or "local")[:8],
+            tab.tab_id,
+            safe_url_for_log(target_url),
+            type(e).__name__,
+        )
+        return f"Navigation failed for {short_path(target_url)}: {type(e).__name__}"
+
+    if not auto_inspect:
+        return f"navigated to link: {target_url}"
+
+    scan_summary = await async_scan_and_extract(session, tab, gemini_sem)
+    links_summary = await async_get_links(session, tab)
+    return (
+        f"Navigated to {short_path(target_url)}.\n\n"
+        f"=== Page Scan Summary ===\n{scan_summary}\n\n"
+        f"=== Candidate Links on New Page ===\n{links_summary}"
+    )
+
+
+# Asynchronously dispatches tool calls from either the Navigator or Extractor LLM on a specific tab.
+async def async_run_function(
+    function_name, arguments, session, tab, gemini_sem, page_text=""
+):
+    if function_name == "openPage":
+        return await async_open_page(
+            link_id=arguments.get("link_id"),
+            url=arguments.get("url"),
+            session=session,
+            tab=tab,
+            gemini_sem=gemini_sem,
+            auto_inspect=True,
+        )
+    elif function_name == "get_links":
+        return await async_get_links(session, tab)
+    elif function_name == "scanAndExtract":
+        return await async_scan_and_extract(session, tab, gemini_sem)
+    elif function_name == "clickButton":
+        return await async_click_button(
+            arguments["btn_id"], session, tab, gemini_sem, auto_scan=True
+        )
+    elif function_name == "save_note":
+        return save_note(
+            arguments["field"],
+            arguments["value"],
+            page=tab.page if tab else None,
+            session=session,
+        )
+    elif function_name == "save_notes":
+        return save_notes(
+            arguments.get("notes", []),
+            page=tab.page if tab else None,
+            session=session,
+        )
+    elif function_name == "save_verification":
+        active_url = clean_url(tab.page.url) if tab and tab.page else None
+        return session.save_verification(
+            field=arguments["field"],
+            status=arguments["status"],
+            confidence=arguments.get("confidence", 0),
+            supporting_text=arguments.get("supporting_text", ""),
+            replacement_value=arguments.get("replacement_value"),
+            source_url=active_url,
+            page_text=page_text,
+        )
+    elif function_name == "save_results":
+        return "Results are automatically saved at the end of the research run."
+    elif function_name == "call_user":
+        return (
+            "Autonomous multi-tab mode: user assistance is unavailable; "
+            "pick another candidate link or end this hub."
+        )
+    return f"Unknown function: {function_name}"
+
+
+# Asynchronously classifies a webpage as 'university' or 'scholarship' using AsyncGroq.
+async def _classify_entity_type_async(page, url: str) -> str:
+    try:
+        title = await page.title() or ""
+        raw_body = await page.inner_text("body") or ""
+        snippet = clean_text(raw_body)[:1500]
+        active_client = groq_manager.get_async_client(worker_index=hub_idx)
+        resp = await active_client.chat.completions.create(
+            model="openai/gpt-oss-20b",
+            temperature=0.0,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Classify whether the given webpage represents a whole 'university' "
+                        "(an institution/college admissions & financial aid site) or a specific 'scholarship' "
+                        "(a standalone scholarship, fellowship, or grant program). "
+                        "Reply with ONLY one word: university or scholarship."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"URL: {url}\nTitle: {title}\nContent:\n{snippet}",
+                },
+            ],
+        )
+        ans = (resp.choices[0].message.content or "").strip().lower()
+        if "scholarship" in ans:
+            return "scholarship"
+        return "university"
+    except Exception as e:
+        logger.warning(
+            "Async entity classification failed; defaulting to university (error_type=%s).",
+            type(e).__name__,
+        )
+        return "university"
+
+
+# Runs one Hub Specialist navigator agent on its own dedicated browser tab inside the shared Chromium context.
+async def _run_hub_worker_async(
+    hub_idx: int,
+    total_hubs: int,
+    hub: dict,
+    session: ResearchSession,
+    context,
+    groq_sem: asyncio.Semaphore,
+    gemini_sem: asyncio.Semaphore,
+    job_id: str | None = None,
+    initial_scan: str | None = None,
+    initial_links: str | None = None,
+) -> tuple[int, str]:
+    tab_page = await context.new_page()
+    tab = TabWorkerContext(tab_id=hub.get("hub_id") or hub.get("id", f"hub_{hub_idx}"), page=tab_page, current_hub=hub)
+    hub_tokens = 0
+    hub_reasoning = ""
+    active_client = groq_manager.get_async_client(worker_index=hub_idx)
+
+    try:
+        _check_cancelled(session)
+        with session._lock:
+            missing_in_hub = session.get_hub_missing_fields(hub)
+        if not missing_in_hub:
+            logger.info(
+                "job=%s tab=%s skipping hub=%s (all fields already found).",
+                (session.job_id or "local")[:8],
+                tab.tab_id,
+                hub["title"],
+            )
+            return 0, ""
+
+        logger.info(
+            "job=%s tab=%s starting hub=%s (%d/%d, missing_fields=%d).",
+            (session.job_id or "local")[:8],
+            tab.tab_id,
+            hub["title"],
+            hub_idx + 1,
+            total_hubs,
+            len(missing_in_hub),
+        )
+
+        with session._lock:
+            visited_snapshot = list(session.visited_links)
+            discovered_block = _build_discovered_hub_links(hub, session, limit=25)
+        combined_initial_links = (
+            discovered_block if discovered_block else (initial_links or "")
+        )
+        nav_prompt = build_nav_hub_prompt(
+            hub,
+            visited_snapshot,
+            session=session,
+            initial_scan=initial_scan,
+            initial_links=combined_initial_links,
+        )
+        messages = [
+            {"role": "system", "content": NAV_SYSTEM_PROMPT},
+            {"role": "user", "content": nav_prompt},
+        ]
+
+        hub_cycles = 0
+        max_hub_cycles = min(hub.get("max_cycles", 8), 7)
+        text_nudges = 0
+        while hub_cycles < max_hub_cycles:
+            _check_cancelled(session)
+            if session.is_hub_completed(hub):
+                logger.info(
+                    "job=%s tab=%s hub=%s completed early (%d/%d).",
+                    (session.job_id or "local")[:8],
+                    tab.tab_id,
+                    hub["title"],
+                    hub_idx + 1,
+                    total_hubs,
+                )
+                break
+
+            hub_cycles += 1
+            messages = prune_older_get_links(messages, session=session, tab=tab)
+
+            completion = None
+            for attempt in range(1, 4):
+                try:
+                    async with groq_sem:
+                        with timed_stage(session, "navigator_llm"):
+                            completion = await active_client.chat.completions.create(
+                                model="openai/gpt-oss-120b",
+                                messages=messages,
+                                tools=nav_tools,
+                                temperature=0.1,
+                                max_completion_tokens=4096,
+                                top_p=1,
+                                reasoning_effort="medium",
+                            )
+                    break
+                except RateLimitError:
+                    logger.warning(
+                        "job=%s tab=%s Groq 429 rate limit (attempt=%d/3); rotating async key.",
+                        (session.job_id or "local")[:8],
+                        tab.tab_id,
+                        attempt,
+                    )
+                    active_client = groq_manager.rotate_to_next_async_key()
+                    await asyncio.sleep(2 * attempt)
+                except BadRequestError as e:
+                    details = _navigator_bad_request_details(e)
+                    if (
+                        details["retry_classification"] == "tool_use_failed"
+                        and attempt < 3
+                    ):
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": "Format tool arguments strictly as JSON matching the schema (integers for link_id and btn_id).",
+                            }
+                        )
+                        continue
+                    logger.warning(
+                        "job=%s tab=%s Groq BadRequest (%s); ending hub.",
+                        (session.job_id or "local")[:8],
+                        tab.tab_id,
+                        details["retry_classification"],
+                    )
+                    completion = None
+                    break
+                except Exception as e:
+                    logger.warning(
+                        "job=%s tab=%s Groq error (%s, attempt=%d/3).",
+                        (session.job_id or "local")[:8],
+                        tab.tab_id,
+                        type(e).__name__,
+                        attempt,
+                    )
+                    await asyncio.sleep(2)
+
+            if completion is None:
+                break
+
+            usage = getattr(completion, "usage", None)
+            if usage and getattr(usage, "total_tokens", None):
+                hub_tokens += int(usage.total_tokens)
+
+            msg = completion.choices[0].message
+            if getattr(msg, "reasoning", None):
+                hub_reasoning += msg.reasoning + "\n"
+
+            tool_calls = getattr(msg, "tool_calls", None) or []
+            if not tool_calls:
+                text_nudges += 1
+                if text_nudges >= 2:
+                    break
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": msg.content or "",
+                    }
+                )
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "Do not answer in prose. Either call `openPage` on an unvisited link_id or reply 'done' if no relevant links remain.",
+                    }
+                )
+                continue
+
+            text_nudges = 0
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": msg.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": tc.function.arguments,
+                            },
+                        }
+                        for tc in tool_calls
+                    ],
+                }
+            )
+
+            for tc in tool_calls:
+                _check_cancelled(session)
+                fn_name = tc.function.name
+                try:
+                    fn_args = json.loads(tc.function.arguments or "{}")
+                except Exception:
+                    fn_args = {}
+
+                if fn_name in ("save_results", "call_user"):
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "name": fn_name,
+                            "content": "Hub mission complete; ending tab.",
+                        }
+                    )
+                    return hub_tokens, hub_reasoning
+
+                tab_id_for_log = hub.get("hub_id") or hub.get("id", f"hub_{hub_idx}")
+                result = await async_run_function(
+                    fn_name, fn_args, session, tab, gemini_sem
+                )
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "name": fn_name,
+                        "content": str(result),
+                    }
+                )
+
+            if job_id:
+                with session._lock:
+                    found_cnt = sum(
+                        1 for t in session.target_manager if t["status"] == "found"
+                    )
+                    total_cnt = len(session.target_manager)
+                update_job_progress(
+                    job_id,
+                    {
+                        "stage": "crawling",
+                        "hub": hub.get("hub_id") or hub.get("id", f"hub_{hub_idx}"),
+                        "fields_found": found_cnt,
+                        "total_fields": total_cnt,
+                    },
+                )
+        return hub_tokens, hub_reasoning
+    finally:
+        try:
+            await tab_page.close()
+        except Exception:
+            pass
+
+
+# Runs one focused Gemini pass over already-captured page_history snippets to recover any remaining missing fields.
+async def _run_gap_resolver_async(
+    session: ResearchSession, gemini_sem: asyncio.Semaphore
+) -> int:
+    _check_cancelled(session)
+    with session._lock:
+        missing = session.get_missing_fields()
+        history_snippets = list(session.page_history)
+        already_found_summary = session.get_notes_summary()
+
+    if not missing or not history_snippets:
+        return 0
+
+    missing_names = [t["target"] for t in missing]
+    combined_chunks = []
+    total_chars = 0
+    for snippet in history_snippets:
+        if total_chars >= 25000:
+            break
+        raw_text = snippet.get("kept", "") if isinstance(snippet, dict) else str(snippet)
+        if not raw_text:
+            continue
+        piece = raw_text[:3000]
+        combined_chunks.append(piece)
+        total_chars += len(piece)
+    combined_text = "\n\n---\n\n".join(combined_chunks)
+
+    active_entity_type = session.entity_type
+    active_field_defs = get_field_definitions(active_entity_type)
+
+    logger.info(
+        "job=%s starting Gap-Resolver pass (missing_fields=%d, history_chars=%d).",
+        (session.job_id or "local")[:8],
+        len(missing_names),
+        len(combined_text),
+    )
+
+    if session.mode == "verify":
+        sys_prompt = VERIFIER_MODE_SYSTEM_PROMPT.format(field_defs=active_field_defs)
+        active_tools = get_verify_tools(active_entity_type)
+        user_prompt = (
+            f"Gap-Resolver Verification Pass.\n"
+            f"Unverified fields: {', '.join(missing_names)}\n"
+            f"Existing database values:\n{json.dumps(session.existing_data or {}, indent=2)}\n\n"
+            f"Combined Visited Page Snippets:\n{combined_text}\n\n"
+            f"Call `save_verification` for any unverified field supported above, then reply 'done'."
+        )
+    else:
+        sys_prompt = EXTRACTOR_MODE_SYSTEM_PROMPT.format(field_defs=active_field_defs)
+        active_tools = get_ext_tools(active_entity_type)
+        user_prompt = (
+            f"Gap-Resolver Extraction Pass.\n"
+            f"ONLY focus on recovering these still-missing fields: {', '.join(missing_names)}\n"
+            f"Already found:\n{already_found_summary}\n\n"
+            f"Combined Visited Page Snippets:\n{combined_text}\n\n"
+            f"Call `save_notes` once for any missing fields supported in the snippets, then reply 'done'."
+        )
+
+    before_count = len(session.notes)
+    try:
+        async with gemini_sem:
+            with timed_stage(session, "gap_resolver_llm"):
+                interaction = await asyncio.to_thread(
+                    genai_client.interactions.create,
+                    model="gemini-3.5-flash-lite",
+                    system_instruction=sys_prompt,
+                    input=user_prompt,
+                    tools=_to_gemini_tools(active_tools),
+                )
+        response_steps = list(getattr(interaction, "steps", None) or [])
+        function_steps = [
+            step for step in response_steps if step.type == "function_call"
+        ]
+        dummy_tab = TabWorkerContext(tab_id="gap_resolver", page=None, current_hub=None)
+        for step in function_steps:
+            fn_args = (
+                step.arguments
+                if isinstance(step.arguments, dict)
+                else json.loads(step.arguments)
+            )
+            await async_run_function(
+                step.name, fn_args, session, dummy_tab, gemini_sem, page_text=combined_text
+            )
+    except Exception as e:
+        logger.warning(
+            "job=%s Gap-Resolver pass failed (%s).",
+            (session.job_id or "local")[:8],
+            type(e).__name__,
+        )
+
+    recovered = len(session.notes) - before_count
+    logger.info(
+        "job=%s Gap-Resolver pass finished (recovered_notes=%d).",
+        (session.job_id or "local")[:8],
+        recovered,
+    )
+    return recovered
+
+
+# Async multi-tab orchestrator: 1 Chromium instance, 1 Scout tab, 3 concurrent Hub Specialist tabs, 1 Common App tab, and Gap-Resolver.
+async def _start_researching_async(
+    session: ResearchSession,
+    start: float,
+    job_id: str | None = None,
+):
+    total_token_used = 0
+    total_fields = len(session.target_manager)
+
+    # Helper to count found/verified fields in this session for SQLite progress updates.
+    def _fields_found_count() -> int:
+        with session._lock:
+            return sum(1 for t in session.target_manager if t["status"] == "found")
+
+    browser = None
+    context = None
+    try:
+        _check_cancelled(session)
+        if job_id:
+            update_job_status(
+                job_id,
+                "running",
+                progress={
+                    "stage": "initializing",
+                    "fields_found": _fields_found_count(),
+                    "total_fields": total_fields,
+                },
+            )
+
+        async with async_playwright() as p:
+            browser, context, scout_page = await start_browser_async(p)
+            if scout_page is None:
+                scout_page = await context.new_page()
+
+            groq_sem = asyncio.Semaphore(3)
+            gemini_sem = asyncio.Semaphore(2)
+
+            # Tab 0: Scout landing page, classify entity_type if auto, extract initial facts & links.
+            scout_tab = TabWorkerContext(tab_id="scout", page=scout_page, current_hub=None)
+            initial_scan = ""
+            initial_links = ""
+            try:
+                _check_cancelled(session)
+                session.try_claim_url(session.start_url)
+                await scout_page.goto(
+                    session.start_url, wait_until="domcontentloaded", timeout=20000
+                )
+                await scout_page.wait_for_timeout(800)
+
+                if session.entity_type == "auto":
+                    with timed_stage(session, "entity_classification"):
+                        classified = await _classify_entity_type_async(
+                            scout_page, session.start_url
+                        )
+                    session.set_entity_type(classified)
+                    total_fields = len(session.target_manager)
+                    logger.info(
+                        "job=%s entity_type classified as '%s' (targets=%d).",
+                        (session.job_id or "local")[:8],
+                        classified,
+                        total_fields,
+                    )
+
+                initial_scan = await async_scan_and_extract(
+                    session, scout_tab, gemini_sem, scan_number=1
+                )
+                initial_links = await async_get_links(session, scout_tab)
+            except Exception:
+                raise
+
+            logger.info(
+                "job=%s research started (mode=%s, entity=%s, targets=%d, start_url=%s).",
+                (session.job_id or "local")[:8],
+                session.mode,
+                session.entity_type,
+                total_fields,
+                safe_url_for_log(session.start_url),
+            )
+
+            # Resolve full organization name from Scout's homepage scan before launching Common App Tab 4.
+            resolved_after_scout = resolve_college_name(
+                None, session.start_url, session.notes
+            )
+            if resolved_after_scout:
+                session.college_name = resolved_after_scout
+
+            # Launch 3 Hub Specialist tabs concurrently + optional Tab 4 Common App fallback in parallel.
+            active_hubs = session.get_active_hubs()
+            tasks = [
+                _run_hub_worker_async(
+                    idx,
+                    len(active_hubs),
+                    hub,
+                    session,
+                    context,
+                    groq_sem,
+                    gemini_sem,
+                    job_id=job_id,
+                    initial_scan=initial_scan,
+                    initial_links=initial_links,
+                )
+                for idx, hub in enumerate(active_hubs)
+            ]
+
+            commonapp_task = None
+            if (
+                session.entity_type == "university"
+                and session.mode == "extract"
+                and session.college_name
+            ):
+                session.commonapp_attempted_name = session.college_name
+                commonapp_page = await context.new_page()
+
+                async def _commonapp_worker():
+                    try:
+                        logger.info(
+                            "job=%s Tab 4 starting Common App enrichment in parallel (college=%s).",
+                            (session.job_id or "local")[:8],
+                            session.college_name,
+                        )
+                        await run_commonapp_fallback_async(
+                            session.college_name, commonapp_page, session=session
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            "job=%s Common App tab failed (%s).",
+                            (session.job_id or "local")[:8],
+                            type(e).__name__,
+                        )
+                    finally:
+                        try:
+                            await commonapp_page.close()
+                        except Exception:
+                            pass
+
+                commonapp_task = _commonapp_worker()
+
+            all_tasks = list(tasks)
+            if commonapp_task is not None:
+                all_tasks.append(commonapp_task)
+
+            results = await asyncio.gather(*all_tasks, return_exceptions=True)
+            for idx, res in enumerate(results):
+                if isinstance(res, JobCancelledError):
+                    raise res
+                if isinstance(res, Exception):
+                    logger.warning(
+                        "job=%s parallel worker #%d raised %s: %s",
+                        (session.job_id or "local")[:8],
+                        idx,
+                        type(res).__name__,
+                        res,
+                    )
+                elif isinstance(res, tuple) and len(res) == 2:
+                    total_token_used += res[0]
+
+            # Post-crawl Common App retry if organization name resolved to something more specific
+            missing_after_crawl = session.get_missing_fields()
+            resolved_org_name = resolve_college_name(
+                None, session.start_url, session.notes
+            )
+            if (
+                missing_after_crawl
+                and session.entity_type == "university"
+                and session.mode == "extract"
+                and resolved_org_name
+                and (
+                    session.commonapp_attempted_name is None
+                    or resolved_org_name.casefold()
+                    != session.commonapp_attempted_name.casefold()
+                )
+            ):
+                retry_page = await context.new_page()
+                try:
+                    logger.info(
+                        "job=%s running post-crawl Common App fallback for resolved name '%s'.",
+                        (session.job_id or "local")[:8],
+                        resolved_org_name,
+                    )
+                    await run_commonapp_fallback_async(
+                        resolved_org_name, retry_page, session=session
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "job=%s post-crawl Common App fallback failed (%s).",
+                        (session.job_id or "local")[:8],
+                        type(e).__name__,
+                    )
+                finally:
+                    try:
+                        await retry_page.close()
+                    except Exception:
+                        pass
+
+            # Gap-Resolver pass over captured page_history if any fields remain missing.
+            await _run_gap_resolver_async(session, gemini_sem)
+
+            _check_cancelled(session)
+            duration_seconds = round(time.perf_counter() - start, 3)
+            duration_minutes = int(duration_seconds // 60)
+
+            if session.mode == "verify":
+                final_result = session.save_verification_results()
+            else:
+                final_result = session.save_results()
+            _check_cancelled(session)
+
+            if job_id:
+                complete_job(
+                    job_id,
+                    final_result,
+                    progress={
+                        "stage": "completed",
+                        "fields_found": _fields_found_count(),
+                        "total_fields": total_fields,
+                    },
+                    execution_duration_seconds=duration_seconds,
+                    total_tokens=total_token_used,
+                    stage_timings=session.stage_timings,
+                    trace_events=session.trace_events,
+                )
+            logger.info(
+                "job=%s research completed (duration_seconds=%.3f[%d], fields_found=%d/%d, tokens=%d).",
+                (session.job_id or "local")[:8],
+                duration_seconds,
+                duration_minutes,
+                _fields_found_count(),
+                total_fields,
+                total_token_used,
+            )
+            return final_result
+    except JobCancelledError:
+        logger.info("job=%s research cancelled.", (session.job_id or "local")[:8])
+        if job_id:
+            cancel_job(
+                job_id,
+                execution_duration_seconds=round(time.perf_counter() - start, 3),
+                total_tokens=total_token_used,
+                stage_timings=session.stage_timings,
+                trace_events=session.trace_events,
+            )
+        return None
+    except Exception as e:
+        logger.error(
+            "job=%s research failed (error_type=%s).",
+            (session.job_id or "local")[:8],
+            type(e).__name__,
+        )
+        if job_id:
+            fail_job(
+                job_id,
+                f"{type(e).__name__}: {e}",
+                execution_duration_seconds=round(time.perf_counter() - start, 3),
+                total_tokens=total_token_used,
+                stage_timings=session.stage_timings,
+                trace_events=session.trace_events,
+            )
+        raise
+    finally:
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
 
 
 # Runs a full isolated research or verification job using a request-scoped ResearchSession.
@@ -1474,468 +3310,11 @@ def start_researching(
         reset_research_session(clear_saved_file=fresh, session=session)
     else:
         load_previous_results(session=session)
-    nav_reasoning = ""
-    total_token_used = 0
-    active_client = groq_manager.get_client()
-    total_fields = len(session.target_manager)
-
-    # Helper to count found/verified fields in this session for SQLite progress updates.
-    def _fields_found_count() -> int:
-        return sum(1 for t in session.target_manager if t["status"] == "found")
-
-    p = None
-    browser = None
-    try:
-        with BROWSER_SEMAPHORE:
-            _check_cancelled(session)
-            if job_id:
-                update_job_status(
-                    job_id,
-                    "running",
-                    progress={
-                        "stage": "classifying"
-                        if session.entity_type == "auto"
-                        else "initializing",
-                        "mode": session.mode,
-                        "entity_type": session.entity_type,
-                        "fields_found": _fields_found_count(),
-                        "total_fields": total_fields,
-                    },
-                )
-            p = sync_playwright().start()
-            browser, _, page = start_browser_page(p)
-            session.page = page
-
-            # Auto-classify entity_type ('university' vs 'scholarship') on landing page if needed
-            if session.entity_type == "auto":
-                try:
-                    page.goto(
-                        session.start_url, timeout=60000, wait_until="domcontentloaded"
-                    )
-                    detected_type = classify_entity_type(page, session.start_url)
-                except Exception as e:
-                    print(
-                        f"[Entity Classifier] Landing load failed, defaulting to 'university': {e}"
-                    )
-                    detected_type = "university"
-                session.set_entity_type(detected_type)
-                total_fields = len(session.target_manager)
-            print(
-                f"[Session:{session.job_id[:8]}] Mode={session.mode} | Entity={session.entity_type} | Targets={total_fields}"
-            )
-
-            # =====================================================================
-            # Phase 1: Common App Pre-flight Enrichment (universities in extract mode only)
-            # =====================================================================
-            if session.entity_type == "university" and session.mode == "extract":
-                if job_id:
-                    update_job_progress(
-                        job_id,
-                        {
-                            "stage": "commonapp_preflight",
-                            "mode": session.mode,
-                            "entity_type": session.entity_type,
-                            "fields_found": _fields_found_count(),
-                            "total_fields": total_fields,
-                        },
-                    )
-                print("\n" + "=" * 65)
-                print(
-                    "[CommonApp Pre-flight] Running Common App catalog search FIRST..."
-                )
-                print("=" * 65 + "\n")
-
-                if not college_name:
-                    for note in session.notes:
-                        if note.get("field") == "organization" and note.get("value"):
-                            college_name = note["value"]
-                            break
-                if not college_name:
-                    parts = (
-                        urlsplit(session.start_url)
-                        .netloc.lower()
-                        .removeprefix("www.")
-                        .split(".")
-                    )
-                    college_name = parts[0].replace("-", " ").title()
-
-                try:
-                    run_commonapp_fallback(
-                        college_name, playwright_instance=p, session=session
-                    )
-                except Exception as e:
-                    print(
-                        f"[CommonApp Pre-flight] Error during initial Common App check: {e}"
-                    )
-
-                # Refresh next target after Common App pre-flight
-                nxt = next_target_field(session=session)
-                if nxt:
-                    session.target_field = nxt
-                    print(
-                        f"[CommonApp Pre-flight] Remaining navigation target: '{session.target_field['target']}'"
-                    )
-                else:
-                    print(
-                        "[CommonApp Pre-flight] All targets satisfied from Common App pre-flight!"
-                    )
-            else:
-                print(
-                    f"[CommonApp Pre-flight] Skipped (mode={session.mode}, entity_type={session.entity_type})."
-                )
-
-            # =====================================================================
-            # Phase 2: Autonomous Hub Missions Navigation
-            # =====================================================================
-            active_hubs = session.get_active_hubs()
-            print(
-                f"\n[Hub Navigator] Beginning structured Hub-based crawl across {len(active_hubs)} mission(s)."
-            )
-
-            model_result = None
-            finish_requested = False
-
-            for hub_idx, hub in enumerate(active_hubs, 1):
-                _check_cancelled(session)
-                session.current_hub = hub
-                if targets_unchecked(session=session) == 0:
-                    print(
-                        "[Hub Navigator] All targets satisfied across all hubs. Research complete."
-                    )
-                    break
-
-                missing_in_hub = get_hub_missing_fields(hub, session=session)
-                if not missing_in_hub:
-                    print(
-                        f"\n[Hub {hub_idx}/3: {hub['title']}] All fields in this hub already found. Skipping."
-                    )
-                    continue
-
-                print("\n" + "=" * 65)
-                print(f"[Hub {hub_idx}/3: {hub['title']}] Starting Mission")
-                print(f"Objective: {hub['discription']}")
-                print(
-                    f"Targeting {len(missing_in_hub)} missing field(s): {', '.join(missing_in_hub)}"
-                )
-                print("=" * 65 + "\n")
-
-                if job_id:
-                    update_job_progress(
-                        job_id,
-                        {
-                            "stage": hub["hub_id"],
-                            "hub_title": hub["title"],
-                            "hub_index": hub_idx,
-                            "total_hubs": len(active_hubs),
-                            "fields_found": _fields_found_count(),
-                            "total_fields": total_fields,
-                        },
-                    )
-
-                # Reset to university homepage once per Hub mission
-                page.goto(
-                    session.start_url, timeout=60000, wait_until="domcontentloaded"
-                )
-                message: list = [
-                    {"role": "system", "content": NAV_SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": build_nav_hub_prompt(
-                            hub, session.visited_links, session=session
-                        ),
-                    },
-                ]
-
-                max_cycles = hub.get("max_cycles", 15)
-                hub_cycle = 0
-                no_tool_retries = 0
-
-                while hub_cycle < max_cycles:
-                    _check_cancelled(session)
-                    # Early exit if all target fields in this hub have been extracted
-                    if is_hub_completed(hub, session=session):
-                        print(
-                            f"\n[Hub {hub_idx}/3] All target fields in '{hub['title']}' found! Concluding hub mission early.\n"
-                        )
-                        break
-
-                    hub_cycle += 1
-                    print(
-                        f"---------------------- Hub {hub_idx}/3 ({hub['hub_id']}) - Cycle {hub_cycle}/{max_cycles} ----------------------\n"
-                    )
-
-                    chat_completion = None
-                    for attempt in range(1, 4):
-                        try:
-                            # Prune older get_links from conversation history before calling model
-                            message = prune_older_get_links(message, session=session)
-                            print(
-                                f"nav model computing .... (attempt {attempt}/3, key #{groq_manager.current_idx})"
-                            )
-                            chat_completion = active_client.chat.completions.create(
-                                messages=message,
-                                model="openai/gpt-oss-120b",
-                                tools=nav_tools,
-                            )
-                            break
-                        except RateLimitError as e:
-                            print(
-                                f"[Groq RateLimitError on key #{groq_manager.current_idx}] {e}"
-                            )
-                            active_client = groq_manager.rotate_to_next_key()
-                            print(
-                                f"[Groq Key Manager] Rotated to key #{groq_manager.current_idx}. Retrying immediately..."
-                            )
-                            time.sleep(1)
-                            continue
-                        except APIConnectionError as e:
-                            print(f"Connection error: {e}")
-                            if attempt < 3:
-                                time.sleep(10)
-                            else:
-                                break
-                        except BadRequestError as e:
-                            if error_code(
-                                e
-                            ) == "tool_use_failed" or "tool_use_failed" in str(e):
-                                message.append(
-                                    {
-                                        "role": "user",
-                                        "content": "openPage accepts link_id as an integer from get_links or a full URL string (e.g. 'https://...'). get_links and scanAndExtract take NO arguments.",
-                                    }
-                                )
-                                print(f"tool call glitch, retrying: {e}")
-                                time.sleep(2)
-                                continue
-                            print(f"bad request (not retryable): {e}")
-                            break
-                        except Exception as e:
-                            if (
-                                "429" in str(e)
-                                or "rate_limit" in str(e).lower()
-                                or "tpm" in str(e).lower()
-                            ):
-                                print(
-                                    f"[Groq Quota/Rate Limit on key #{groq_manager.current_idx}] {e}"
-                                )
-                                active_client = groq_manager.rotate_to_next_key()
-                                print(
-                                    f"[Groq Key Manager] Rotated to key #{groq_manager.current_idx}. Retrying attempt {attempt}..."
-                                )
-                                time.sleep(1)
-                                continue
-                            if "413" in str(e):
-                                print(f"Request too large, retrying: {e}")
-                                system_msgs = [
-                                    m
-                                    for m in message
-                                    if isinstance(m, dict) and m.get("role") == "system"
-                                ]
-                                non_system = [
-                                    m
-                                    for m in message
-                                    if not (
-                                        isinstance(m, dict)
-                                        and m.get("role") == "system"
-                                    )
-                                ]
-                                if len(non_system) > 6:
-                                    non_system = non_system[4:]
-                                    message = system_msgs + non_system
-                                continue
-                            if "openPage" in str(e) or "get_links" in str(e):
-                                message.append(
-                                    {
-                                        "role": "user",
-                                        "content": "scanAndExtract and get_links take NO arguments. openPage takes integer link_id or direct URL string.",
-                                    }
-                                )
-                                continue
-                            print(f"unexpected model error: {e}")
-                            break
-
-                    if chat_completion is None:
-                        print(
-                            f"[Hub {hub_idx}/3] Model completion returned None. Ending current hub."
-                        )
-                        break
-
-                    usage = chat_completion.usage.prompt_tokens  # type: ignore
-                    total_token_used += int(usage)
-                    try:
-                        reasoning = chat_completion.choices[0].message.reasoning
-                        if reasoning:
-                            nav_reasoning += str(reasoning)
-                    except Exception:
-                        pass
-                    print(f"done, prompt_tokens used: {usage}")
-
-                    response = chat_completion.choices[0].message
-                    message.append(response)
-
-                    if response.tool_calls:
-                        no_tool_retries = 0
-                        for tool_call in response.tool_calls:
-                            function_name = tool_call.function.name.split("<|")[
-                                0
-                            ].strip()
-                            session.tool_names[tool_call.id] = function_name
-                            args_raw = tool_call.function.arguments
-                            arguments = json.loads(args_raw) if args_raw else ""
-                            print(f"{function_name}({arguments}) called")
-                            function_response = runFunction(
-                                function_name, arguments, session=session
-                            )
-                            if function_name == "get_links":
-                                session.link_list_info[tool_call.id] = {
-                                    "path": short_path(page.url),
-                                    "count": str(function_response).count("\n"),
-                                }
-                            elif function_name == "save_results":
-                                finish_requested = True
-                            message.append(
-                                {
-                                    "role": "tool",
-                                    "tool_call_id": tool_call.id,
-                                    "content": str(function_response),
-                                }
-                            )
-                            nav_reasoning += f". function response: {function_response}"
-                        if finish_requested:
-                            print(
-                                f"[Hub {hub_idx}/3] Navigator concluded current mission via save_results. Advancing to next hub."
-                            )
-                            finish_requested = False
-                            break
-                    else:
-                        print(
-                            f"Navigator text response (no tool call): \n{response.content}"
-                        )
-                        no_tool_retries += 1
-                        if no_tool_retries >= 3:
-                            print(
-                                f"[Hub {hub_idx}/3] Navigator responded without tool calls 3 times. Advancing to next hub."
-                            )
-                            break
-                        message.append(
-                            {
-                                "role": "user",
-                                "content": (
-                                    f"You responded with text instead of calling a tool. You must use your navigation tools to make progress. "
-                                    f"Please continue researching for '{hub['title']}' using `get_links`, `openPage`, `scanAndExtract`, or `clickButton`."
-                                ),
-                            }
-                        )
-
-            # Fallback: If missing fields remain after primary site crawl (universities in extract mode only), enrich via Common App
-            missing_fields = get_missing_fields(session=session)  # marked
-            if (
-                missing_fields
-                and session.entity_type == "university"
-                and session.mode == "extract"
-            ):
-                print(f"\n{'=' * 65}")
-                print(
-                    f"[Fallback] Primary site crawl completed, but {len(missing_fields)} field(s) are still missing:"
-                )
-                for mf in missing_fields:
-                    print(f"  - {mf['target']}")
-                print("Triggering Common App Fallback Engine...")
-                print(f"{'=' * 65}\n")
-
-                # Determine college name for search
-                college_name = None
-                for note in session.notes:
-                    if note.get("field") == "organization" and note.get("value"):
-                        college_name = note["value"]
-                        break
-                if not college_name:
-                    parts = (
-                        urlsplit(session.start_url)
-                        .netloc.lower()
-                        .removeprefix("www.")
-                        .split(".")
-                    )
-                    college_name = parts[0].replace("-", " ").title()
-
-                if job_id:
-                    update_job_progress(
-                        job_id,
-                        {
-                            "stage": "commonapp_fallback",
-                            "fields_found": _fields_found_count(),
-                            "total_fields": total_fields,
-                        },
-                    )
-                try:
-                    run_commonapp_fallback(
-                        college_name, playwright_instance=p, session=session
-                    )
-                except Exception as e:
-                    print(f"[Fallback] Common App fallback encountered error: {e}")
-            end = time.perf_counter()
-            duration_seconds = round(end - start, 3)
-            total_excution_duration = f"total excution duration: {duration_seconds:.3f} or {int(duration_seconds / 60)} minutes"
-            print(
-                f"\n +++++++++++ time:{total_excution_duration}s, total token: {total_token_used} ++++++++++++++++++++"
-            )
-            nav_walkthrough_record(
-                message,
-                session.page_history,
-                session.visited_links,
-                nav_reasoning,
-                total_excution_duration,
-                total_token_used,
-                session_notes=session.notes,
-            )
-            # Assemble result from this session's notes or verifications into SQLite.
-            if session.mode == "verify":
-                print("Assembling verification result.")
-                final_result = session.save_verification_results()
-            else:
-                print("Assembling result from saved notes.")
-                final_result = session.save_results()
-            print(
-                f"Final extracted data:\n{json.dumps(final_result, indent=2, ensure_ascii=False)}"
-            )
-            _check_cancelled(session)
-            complete_job(
-                session.job_id,
-                final_result,
-                progress={
-                    "stage": "completed",
-                    "fields_found": _fields_found_count(),
-                    "total_fields": total_fields,
-                },
-                execution_duration_seconds=duration_seconds,
-                total_tokens=total_token_used,
-            )
-            return final_result
-    except JobCancelledError:
-        print(f"[Session:{session.job_id[:8]}] Job cancelled cleanly.")
-        if job_id:
-            cancel_job(
-                job_id,
-                execution_duration_seconds=round(time.perf_counter() - start, 3),
-                total_tokens=total_token_used,
-            )
-        return None
-    except Exception as e:
-        if job_id:
-            fail_job(
-                job_id,
-                f"{type(e).__name__}: {e}",
-                execution_duration_seconds=round(time.perf_counter() - start, 3),
-                total_tokens=total_token_used,
-            )
-        raise
-    finally:
-        try:
-            if browser is not None:
-                browser.close()
-        finally:
-            if p is not None:
-                p.stop()
+    session.college_name = resolve_college_name(
+        session.college_name, session.start_url, session.notes
+    )
+    with BROWSER_SEMAPHORE:
+        return asyncio.run(_start_researching_async(session, start, job_id=job_id))
 
 
 if __name__ == "__main__":
