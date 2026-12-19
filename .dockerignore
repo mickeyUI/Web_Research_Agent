@@ -1,0 +1,17 @@
+.vnev/
+.venv/
+.env
+.git/
+.vscode/
+__pycache__/
+*.pyc
+*.pyo
+research_jobs.db*
+results/
+benchmarks/
+message_history.txt
+scraped_body.txt
+extractor_message.txt
+save.txt
+scholarship_result.json
+example.png
